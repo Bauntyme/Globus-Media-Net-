@@ -10,6 +10,10 @@ movies.sqlite3*
 .tools/
 *.pid
 .pytest_cache/
+tests/
+test_*.py
+*_test.py
+test.py
 node_modules/
 *.sqlite3*
 *.local

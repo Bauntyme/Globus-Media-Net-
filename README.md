@@ -67,8 +67,4 @@ code,part,quality,kind,file_id
 
 `.env`, video fayllar, loglar va CSV fayllar Git’dan chiqarilgan. Chat yoki skrinshotda ko‘ringan kalitlarni yangilaganda yangi qiymatlarni `.env`ga qo‘yib botni qayta ishga tushiring.
 
-## Sinovlar
-
-`python -X utf8 -m unittest -v` Telegram’ga xabar jo‘natmasdan bot, sifat, qism, admin, API imzosi hamda webhook’ni tekshiradi.
-
 [Telegram Mini Apps](https://core.telegram.org/bots/webapps) · [Telegram Bot API](https://core.telegram.org/bots/api) · [UZMOVi](https://uzmovi.net/) · [Render Blueprint](https://render.com/docs/blueprint-spec)
