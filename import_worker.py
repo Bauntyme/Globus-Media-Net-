@@ -154,6 +154,11 @@ def loop(importer):
     while True:
         code = queue.claim()
         if not code:
+            if (
+                os.getenv("IMPORT_EMBEDDED") == "1"
+                and not queue.control("status")["enabled"]
+            ):
+                return
             time.sleep(20)
             continue
         try:

@@ -1,6 +1,23 @@
 """Persistent state shared by the bot and its optional Render worker."""
 
+import os
 import uuid
+
+
+def embedded():
+    return (
+        bool(os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_URL"))
+        and os.getenv("IMPORT_MODE", "web") == "web"
+    )
+
+
+def missing_keys():
+    return [
+        name
+        for name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
+        if not os.getenv(name, "").strip()
+    ]
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS gm_import_control (
@@ -31,6 +48,12 @@ class ImportQueue:
         self.db = db
         self.owner = uuid.uuid4().hex
         self.codes = []
+
+    def failed(self):
+        with self.db.cursor() as cur:
+            cur.execute("""UPDATE gm_import_control SET enabled=false,
+              reason='Import ishga tushmadi. Render Logs va Telegram sessiyasini tekshiring.'
+              WHERE id=1 AND enabled AND (lease='' OR expires<=now())""")
 
     def seed(self, codes):
         self.codes = list(codes)

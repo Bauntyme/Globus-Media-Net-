@@ -35,7 +35,7 @@ def main():
             file.write(client.session.save())
         print(f"Maxfiy TG_SESSION fayli — {path}")
         print(
-            "Ushbu qiymatni faqat o‘zingiz boshqaradigan Render worker sirlariga kiriting."
+            "Qiymatni faqat o‘zingiz boshqaradigan Render Web Service ichidagi TG_SESSION maydoniga kiriting."
         )
     finally:
         client.disconnect()

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl
@@ -14,6 +15,7 @@ from aiohttp import web
 from bot import deliver, dispatch, parts, run
 from catalog import GENRE_NAMES, ROOT, Store, valid_code
 from genres import update_top
+from import_queue import ImportQueue, embedded, missing_keys
 from sync_catalog import enrich
 from telegram_api import Telegram, configure
 
@@ -274,6 +276,38 @@ async def tunnel(port):
     raise RuntimeError("HTTPS tunnel ochilmadi.")
 
 
+async def supervise_import(db):
+    """Run the importer within the existing Render Web Service, only on admin start."""
+    queue = ImportQueue(db)
+    while True:
+        process = None
+        try:
+            state = await asyncio.to_thread(
+                db.read, "SELECT enabled FROM gm_import_control WHERE id=1"
+            )
+            if state and state[0]["enabled"]:
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-u",
+                    str(ROOT / "import_worker.py"),
+                    env={
+                        **os.environ,
+                        "IMPORT_CODES": os.getenv("IMPORT_CODES") or "all",
+                        "IMPORT_EMBEDDED": "1",
+                    },
+                    stdin=asyncio.subprocess.DEVNULL,
+                )
+                if await process.wait():
+                    await asyncio.to_thread(queue.failed)
+        except Exception as error:  # noqa: BLE001 - keep the web service independent
+            print("Import xatosi", type(error).__name__, flush=True)
+        finally:
+            if process and process.returncode is None:
+                process.terminate()
+                await process.wait()
+        await asyncio.sleep(10)
+
+
 async def serve():
     db = Store()
     token = os.environ["BOT_TOKEN"]
@@ -299,6 +333,7 @@ async def serve():
             await asyncio.sleep(3600)
 
     chart_task = asyncio.create_task(refresh_top())
+    worker = None
     process = None
     if url:
         os.environ["WEBAPP_URL"] = url
@@ -312,11 +347,23 @@ async def serve():
                 max_connections=4,
                 allowed_updates=["message", "callback_query"],
             )
-            await asyncio.Event().wait()
+            if embedded() and not missing_keys():
+                worker = asyncio.create_task(supervise_import(db))
+            try:
+                await asyncio.Event().wait()
+            finally:
+                chart_task.cancel()
+                if worker:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+                await runner.cleanup()
+            return
     else:
         process = await tunnel(port)
     loop = asyncio.get_running_loop()
     work = loop.run_in_executor(ThreadPoolExecutor(max_workers=1), run, db, api)
+    if embedded() and not missing_keys():
+        worker = asyncio.create_task(supervise_import(db))
     try:
         if process:
             while not work.done():
@@ -339,6 +386,9 @@ async def serve():
         await work
     finally:
         chart_task.cancel()
+        if worker:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
         if process and process.returncode is None:
             process.terminate()
         await runner.cleanup()

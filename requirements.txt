@@ -3,3 +3,4 @@ aiohttp>=3.11,<4
 psycopg2-binary>=2.9.10,<3
 requests>=2.32,<3
 beautifulsoup4>=4.13,<5
+Telethon>=1.45,<2

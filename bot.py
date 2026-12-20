@@ -3,7 +3,7 @@ import re
 import urllib.error
 
 from catalog import resolve_code, valid_code
-from import_queue import ImportQueue
+from import_queue import ImportQueue, embedded, missing_keys
 from media_import import QUALITY, parse_video, video_quality
 from telegram_api import button, poll
 
@@ -288,8 +288,17 @@ def handle(db, msg, admin, api, action=""):
         op = action.partition(":")[2] or text.partition(" ")[2] or "status"
         if op not in {"status", "start", "stop", "retry"}:
             return say("/import yoki /import stop")
-        stats = ImportQueue(db).control(op)
+        missing = missing_keys() if embedded() else []
+        stats = ImportQueue(db).control("status" if missing and op == "start" else op)
         state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
+        note = "Import admin hisobidan @Zakirovs_ai ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
+        if missing:
+            state = "Sozlanmagan"
+            note = (
+                "Render → Web Service → Environment bo‘limida yetishmayapti — "
+                + ", ".join(missing)
+                + ". Maxfiy qiymatlarni chatga yubormang."
+            )
         return say(
             f"📥 Import · {state}\n"
             f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
@@ -297,7 +306,8 @@ def handle(db, msg, admin, api, action=""):
             f"Jami videolar — {stats['files']}\n"
             + (f"Kutish — {stats['delay']} soniya\n" if stats["delay"] else "")
             + stats["reason"]
-            + "\n\nRender ishchisi admin hisobidan @Zakirovs_ai ga navbatdagi kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang.",
+            + "\n\n"
+            + note,
             [
                 [
                     button("✅", "Boshlash", "import:start", "success"),
