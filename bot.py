@@ -1,0 +1,520 @@
+import os
+import re
+import urllib.error
+
+from catalog import resolve_code, valid_code
+from import_queue import ImportQueue
+from media_import import QUALITY, parse_video, video_quality
+from telegram_api import button, poll
+
+HOME = [button("🏠", "Bosh menyu", "home")]
+HELP_UPLOAD = """📥 Bir yoki bir nechta videoni izohi bilan forward qiling. Bot kod va sifatni o‘zi topadi. Serialda qism raqami ham kerak.
+
+🎬 Ajrashaman 2026
+📺 720p
+🔢 Kod: 9219
+
+📝 Qo‘lda biriktirish uchun video izohiga shunday yozing
+
+10001 Qish ertagi | 1080p | 1
+10001 Qish ertagi | 720p | 3
+
+Tartib — kod va nom, sifat, qism. Oddiy filmda qismni yozish shart emas.
+Katalogdagi kinoga fayl biriktirish uchun nom o‘rniga - yozing.
+9262 - | 720p
+
+Izoh yo‘q bo‘lsa, videoga javob qilib /bind 3 4 yozing. Sifatni o‘zingiz ko‘rsatish uchun /bind 3 4 720p yozing.
+
+Yangi film uchun keyingi satrga posterning HTTPS havolasini, pastiga tavsifini yozishingiz mumkin."""
+
+
+def app_button(code=""):
+    link = os.environ.get("WEBAPP_URL", "").rstrip("/")
+    if not link.startswith("https://"):
+        return []
+    if code:
+        link += "/?film=" + code
+    return [
+        [
+            {
+                "text": "🎬 " + ("Filmni ochish" if code else "Mini App’ni ochish"),
+                "style": "success",
+                "web_app": {"url": link},
+            }
+        ]
+    ]
+
+
+def menu(owner):
+    rows = app_button() + [
+        [button("🔎", "Qidirish", "search"), button("🔥", "Katalog", "page:0")],
+        [button("🏆", "Eng ko‘p ko‘rilganlar", "popular:0")],
+        [
+            button("📺", "Botdagi videolar", "ready:0", "success"),
+            button("🔮", "Tasodifiy", "random"),
+        ],
+        [button("❓", "Yordam", "help"), button("🪪", "Mening ID", "id")],
+    ]
+    if owner:
+        rows.append([button("👑", "Admin paneli", "admin")])
+    return rows
+
+
+def parts(film):
+    return sorted(
+        set(map(int, film["episodes"])) | {ep for ep, _ in film["versions"]} or {1}
+    )
+
+
+def quality_name(q):
+    return str(q) + "p" if q else "Asl sifat"
+
+
+def choose_quality(film, part, preferred=None):
+    choices = [q for ep, q in film["versions"] if ep == part]
+    return preferred if preferred in choices else max(choices, default=None)
+
+
+def available_parts(film):
+    return sorted({ep for ep, _ in film["versions"]})
+
+
+def episode_rows(film, current, quality, offset=None):
+    numbers = available_parts(film)
+    if len(numbers) < 2 or current not in numbers:
+        return []
+    code = film["code"]
+    offset = offset if offset is not None else numbers.index(current) // 12 * 12
+    subset = numbers[offset : offset + 12]
+    buttons = []
+    for ep in subset:
+        q = choose_quality(film, ep, quality)
+        active = ep == current
+        buttons.append(
+            button(
+                "✅" if active else "📺",
+                f"{ep}-qism",
+                f"send:{code}:{ep}:{q}",
+                "success" if active else "primary",
+            )
+        )
+    rows = [buttons[j : j + 3] for j in range(0, len(buttons), 3)]
+    nav = []
+    for marker, label, target in (
+        ("👈", "Oldingi", offset - 12),
+        ("👉", "Keyingi", offset + 12),
+    ):
+        if 0 <= target < len(numbers):
+            nav.append(
+                button(
+                    marker, label, f"more:{code}:{current}:{max(0, quality)}:{target}"
+                )
+            )
+    if nav:
+        rows.append(nav)
+    return rows
+
+
+def deliver(db, api, chat, film, part, quality):
+    code = film["code"]
+    if [part, quality] not in film["versions"]:
+        return False
+    item = film.get("_media", {}).get((part, quality)) or db.media(code, part, quality)
+    if not item or item["kind"] != "video" or not item["file_id"]:
+        return False
+    title = "🎬 " + film["title"][:200]
+    if film["episodes"] or part != 1 or len(parts(film)) > 1:
+        title += f" · {part}-qism"
+    caption = title + "\n🎟 Kod: " + ("3 · 6012" if code == "6012" else code)
+    rows = episode_rows(film, part, quality)
+    options = [
+        button(
+            "📺",
+            quality_name(q),
+            f"send:{code}:{part}:{q}",
+            "success" if q == quality else "primary",
+        )
+        for ep, q in film["versions"]
+        if ep == part
+    ]
+    if len(options) > 1:
+        rows.extend(options[j : j + 3] for j in range(0, len(options), 3))
+    rows.append(HOME)
+    try:
+        api(
+            "sendVideo",
+            chat_id=chat,
+            caption=caption + " · " + quality_name(quality),
+            video=item["file_id"],
+            supports_streaming=True,
+            reply_markup={"inline_keyboard": rows},
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            return False
+        raise
+    return True
+
+
+def dispatch(db, update, admin, api):
+    cb = update.get("callback_query")
+    if not cb:
+        if "message" in update:
+            handle(db, update["message"], admin, api)
+        return
+    try:
+        api("answerCallbackQuery", callback_query_id=cb["id"])
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+    chat = cb.get("message", {}).get("chat", {})
+    if chat.get("type") == "private" and chat["id"] == cb["from"]["id"]:
+        handle(db, {"chat": chat, "from": cb["from"]}, admin, api, cb.get("data", ""))
+
+
+def upload(db, msg, kind):
+    if kind != "video":
+        return "MP4’ni Telegram galereyasidan video sifatida yuboring. Shunda uni chatda ko‘rish mumkin."
+    if msg.get("has_protected_content"):
+        return "Bu video himoyalangan."
+    video = msg["video"]
+    caption = msg.get("caption", "").strip()
+    if (
+        msg.get("forward_origin")
+        or "|" not in caption.partition("\n")[0]
+        or not re.match(r"^[0-9]{1,12}\s+", caption)
+    ):
+        try:
+            key = parse_video(caption, video.get("height"), db.get)
+        except ValueError as exc:
+            return f"⚠️ {exc} Videoga javob qilib /bind KOD QISM SIFAT yozing. Masalan, /bind 9219 1 720p"
+        if key:
+            status, name = db.attach_video(
+                key.code, key.episode, key.quality, video["file_id"]
+            )
+            if status == "missing":
+                return "Kino katalogdan topilmadi."
+            label = "✅ Qo‘shildi" if status == "added" else "📺 Avval qo‘shilgan"
+            return f"{label} · {key.code} · {name}\n{key.episode}-qism · {quality_name(key.quality)}"
+        if msg.get("forward_origin"):
+            return "🔎 Izohda kod topilmadi. Videoga javob qilib /bind 9219 yoki /bind 3 4 yozing."
+    lines = caption.splitlines()
+    if not lines:
+        return HELP_UPLOAD
+    fields = [field.strip() for field in lines[0].split("|")]
+    pair = fields[0].split(maxsplit=1)
+    if (
+        len(pair) != 2
+        or not valid_code(pair[0])
+        or len(pair[1]) > 150
+        or len(fields) > 3
+    ):
+        return HELP_UPLOAD
+    code, title = pair
+    code = resolve_code(code)
+    q = (
+        fields[1].lower().removesuffix("p")
+        if len(fields) >= 2
+        else str(msg[kind].get("height", 0))
+    )
+    ep = fields[2].removesuffix("-qism").strip() if len(fields) > 2 else "1"
+    if len(fields) < 2 and q not in map(str, QUALITY):
+        q = "0"
+    if q not in map(str, QUALITY) or not valid_code(ep) or not 1 <= int(ep) <= 99999:
+        return HELP_UPLOAD
+    if title == "-" and not db.get(code):
+        return "Bu kod bo‘sh. Yangi film nomini yozing."
+    poster = (
+        lines.pop(1).strip()
+        if len(lines) > 1 and lines[1].startswith("https://")
+        else ""
+    )
+    state, name = db.upload(
+        code,
+        title,
+        int(ep),
+        int(q),
+        kind,
+        msg[kind]["file_id"],
+        poster,
+        "\n".join(lines[1:]),
+    )
+    if state == "mismatch":
+        return f"Bu kod band — {name}. Boshqa kod yoki to‘g‘ri nom yozing."
+    if state == "exists":
+        return "Bu kod, sifat va qism band."
+    return f"✅ Qo‘shildi: {code} · {name}\n{ep}-qism · {quality_name(int(q))}"
+
+
+def handle(db, msg, admin, api, action=""):
+    if msg["chat"]["type"] != "private":
+        return
+    chat = msg["chat"]["id"]
+    owner = msg.get("from", {}).get("id") == admin == chat
+    text = msg.get("text", "").strip()
+    cmd = text.partition(" ")[0].split("@")[0]
+
+    def say(body, rows=None):
+        api(
+            "sendMessage",
+            chat_id=chat,
+            text=body,
+            reply_markup={"inline_keyboard": rows or [HOME]},
+        )
+
+    deep = re.fullmatch(r"/start f([0-9]{1,12})_([0-9]{1,5})_(link|[0-9]{1,4})", text)
+    if deep:
+        action = "send:" + ":".join(deep.groups())
+    elif cmd == "/start" or action == "home":
+        return say(
+            "🎬 Assalomu alaykum! Men Globus Media botiman.\n\n"
+            "❄️ Qish oqshomi uchun kino tanlaymizmi? Mini App’da posterlarni varaqlang "
+            "yoki menga kino kodi yoki nomini yozing.\n\n"
+            "📺 «Botdagi videolar» bo‘limidan kino tanlang. Uni shu chatda ko‘rishingiz mumkin.",
+            menu(owner),
+        )
+    if cmd == "/id" or action == "id":
+        return say(f"🪪 Telegram ID raqamingiz: {chat}")
+    if cmd == "/help" or action in ("help", "search"):
+        return say(
+            "🔎 Kino nomini yoki kodini yuboring. Masalan, 9262 yoki Qorbobo.\n"
+            "Serial bo‘lsa, kerakli qism va mavjud sifatni tanlang.",
+            app_button() + [HOME],
+        )
+    kind = next((k for k in ("video", "document") if k in msg), None)
+    if action.startswith("import:") or cmd == "/import":
+        if not owner:
+            return say("🔒 Bu bo‘lim faqat admin uchun.")
+        op = action.partition(":")[2] or text.partition(" ")[2] or "status"
+        if op not in {"status", "start", "stop", "retry"}:
+            return say("/import yoki /import stop")
+        stats = ImportQueue(db).control(op)
+        state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
+        return say(
+            f"📥 Import · {state}\n"
+            f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
+            f"Yakunlandi — {stats['done']}\nTekshirish kerak — {stats['review']}\n"
+            f"Jami videolar — {stats['files']}\n"
+            + (f"Kutish — {stats['delay']} soniya\n" if stats["delay"] else "")
+            + stats["reason"]
+            + "\n\nRender ishchisi admin hisobidan @Zakirovs_ai ga navbatdagi kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang.",
+            [
+                [
+                    button("✅", "Boshlash", "import:start", "success"),
+                    button("❗️", "To‘xtatish", "import:stop", "danger"),
+                ],
+                [button("🔎", "Holatni yangilash", "import:status")],
+                [button("📝", "Xatolarni navbatga qaytarish", "import:retry")],
+                HOME,
+            ],
+        )
+    if (
+        cmd in ("/admin", "/delete", "/bind")
+        or action in ("admin", "add", "delete")
+        or kind
+    ):
+        if not owner:
+            return say("🔒 Bu bo‘lim faqat admin uchun.")
+        if cmd == "/bind":
+            reply = msg.get("reply_to_message", {})
+            args = text.split()
+            if (
+                "video" not in reply
+                or reply.get("has_protected_content")
+                or len(args) not in (2, 3, 4)
+                or not valid_code(args[1])
+                or (
+                    len(args) >= 3
+                    and (not valid_code(args[2]) or not 1 <= int(args[2]) <= 99999)
+                )
+            ):
+                return say(
+                    "Videoga javob qilib /bind 3 4 yozing. 3 — kino kodi, 4 — qism. Sifat bilan /bind 3 4 720p. Film uchun /bind 9262 yetarli."
+                )
+            ep = int(args[2]) if len(args) >= 3 else 1
+            video = reply["video"]
+            if len(args) == 4:
+                label = args[3].lower().removesuffix("p")
+                if label not in map(str, QUALITY):
+                    return say("Sifatni raqam bilan yozing. Masalan, 480p yoki 720p.")
+                quality = int(label)
+            else:
+                try:
+                    quality = video_quality(
+                        reply.get("caption", ""), video.get("height")
+                    )
+                except ValueError:
+                    return say(
+                        f"Sifatni ham kiriting. Masalan, /bind {args[1]} {ep} 720p"
+                    )
+            msg = {"video": video, "caption": f"{args[1]} - | {quality}p | {ep}"}
+            kind = "video"
+        if kind:
+            return say(
+                upload(db, msg, kind), [[button("👑", "Admin paneli", "admin")], HOME]
+            )
+        if action == "add":
+            return say(HELP_UPLOAD)
+        if action == "delete" or cmd == "/delete":
+            code = text.partition(" ")[2]
+            if not valid_code(code):
+                return say(
+                    "Barcha qism va sifatlarni o‘chirish uchun /delete 10001 yozing."
+                )
+            count = db.delete(resolve_code(code))
+            return say(f"O‘chirilgan videolar soni: {count}")
+        stats = db.counts()
+        return say(
+            f"👑 Admin paneli\nKatalog: {stats['total']}\nVideolar: {stats['files']}",
+            [
+                [button("📝", "Kino qo‘shish", "add", "success")],
+                [button("📺", "Avtomatik import", "import:status")],
+                [button("❗️", "Kino o‘chirish", "delete", "danger")],
+                HOME,
+            ],
+        )
+    if action == "random" or cmd == "/random":
+        rows = db.list("random", limit=1)
+        if not rows:
+            return say("Hozircha tomosha qilish uchun video yuklanmagan.")
+        text = rows[0]["code"]
+    page_action = re.fullmatch(
+        r"more:([0-9]{1,12}):([0-9]{1,5}):([0-9]{1,4}):([0-9]{1,5})", action
+    )
+    if page_action:
+        film = db.get(page_action[1])
+        part, pref, offset = map(int, page_action.groups()[1:])
+        if (
+            not film
+            or part not in available_parts(film)
+            or offset >= len(available_parts(film))
+        ):
+            return say("Sahifa topilmadi.")
+        return say(
+            f"🎬 {film['title']} · Qismni tanlang.",
+            episode_rows(film, part, pref, offset) + [HOME],
+        )
+    match = re.fullmatch(
+        r"(play|parts|pick|send):([0-9]{1,12})(?::([0-9]{1,5}))?(?::(link|[0-9]{1,4}))?",
+        action,
+    )
+    if match:
+        text = match[2]
+    if valid_code(text):
+        film = db.get(text)
+        if not film:
+            return say("Kino topilmadi.")
+        code = film["code"]
+        episodes = available_parts(film)
+        if not episodes:
+            if not owner:
+                return say(
+                    "Bu kod uchun video hali mavjud emas.",
+                    [[button("📺", "Botdagi videolar", "ready:0", "success")], HOME],
+                )
+            note = f"🎬 {film['title']}\nVideo hali yuklanmagan."
+            if owner:
+                note += f"\n\nVideoni izohi bilan forward qiling. Kod topilmasa, videoga javob qilib /bind {text} 1 yozing."
+            return say(
+                note, [[button("📺", "Botdagi videolar", "ready:0", "success")], HOME]
+            )
+        part = episodes[0]
+        if match and match[1] == "send" and match[3] and match[4]:
+            requested = int(match[3])
+            if not deliver(
+                db,
+                api,
+                chat,
+                film,
+                requested,
+                choose_quality(film, requested)
+                if match[4] == "link"
+                else int(match[4]),
+            ):
+                return say("Bu tanlov mavjud emas.")
+            return
+        heading = f"🎬 {film['title']}\n🎟 Kod: {code}"
+        if match and match[1] == "pick" and match[3]:
+            part = int(match[3])
+            if part not in episodes:
+                return say("Qism topilmadi.")
+        elif len(episodes) > 1 and match and match[1] == "parts":
+            i = int(match[3]) if match and match[1] == "parts" and match[3] else 0
+            btns = [
+                button("📺", f"{p}-qism", f"pick:{code}:{p}")
+                for p in episodes[i : i + 12]
+            ]
+            rows = [btns[j : j + 3] for j in range(0, len(btns), 3)]
+            nav = []
+            if i >= 12:
+                nav.append(button("👈", "Oldingi", f"parts:{code}:{i - 12}"))
+            if len(episodes) > i + 12:
+                nav.append(button("👉", "Keyingi", f"parts:{code}:{i + 12}"))
+            return say(
+                heading + "\nQismni tanlang.",
+                rows + ([nav] if nav else []) + app_button(code) + [HOME],
+            )
+        qs = [q for ep, q in film["versions"] if ep == part]
+        if len(qs) <= 1 or not (match and match[1] == "pick"):
+            if not deliver(db, api, chat, film, part, choose_quality(film, part)):
+                return say("Bu qism hozircha mavjud emas.")
+            return
+        return say(
+            heading + f"\n{part}-qism uchun sifatni tanlang.",
+            [
+                [button("📺", quality_name(q), f"send:{code}:{part}:{q}", "success")]
+                for q in qs
+            ]
+            + [HOME],
+        )
+    page = re.fullmatch("(page|ready|popular):([0-9]{1,5})", action)
+    section = page[1] if page else "page"
+    number = int(page[2]) if page else 0
+    query = "" if cmd == "/list" or page else text[:120]
+    found = db.list("all" if section == "page" else section, query, number * 10, 11)
+    if not found:
+        return say(
+            "Hozircha video yuklanmagan."
+            if section == "ready"
+            else "Kino topilmadi. Boshqa nom yozing."
+        )
+    buttons = [
+        [
+            button(
+                "📺" if f["ready"] else "🎬",
+                f"{f['code']} · {f['title'][:40]}",
+                "play:" + f["code"],
+            )
+        ]
+        for f in found[:10]
+    ]
+    nav = []
+    if number:
+        nav.append(button("👈", "Oldingi", f"{section}:{number - 1}"))
+    if not query and len(found) > 10:
+        nav.append(button("👉", "Keyingi", f"{section}:{number + 1}"))
+    if nav:
+        buttons.append(nav)
+    say(
+        (
+            "🔎 Qidiruv natijalari"
+            if query
+            else "🏆 Ko‘p ko‘rilganlar · UZMOVi"
+            if section == "popular"
+            else f"🎬 Katalog · {number + 1}-sahifa"
+        )
+        + "\n\n"
+        + "\n".join(f"{f['code']} — {f['title'][:140]}" for f in found[:10]),
+        buttons + [HOME],
+    )
+
+
+def run(db, api):
+    admin = int(os.environ["ADMIN_ID"])
+    poll(api, lambda update: dispatch(db, update, admin, api))
+
+
+if __name__ == "__main__":
+    from server import main
+
+    main()

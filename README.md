@@ -1,17 +1,34 @@
 # Globus Media
 
-Bot va Mini App bir xil Neon katalogidan foydalanadi. Video Telegram’da saqlanadi. Neon’da kod, nom, poster manzili, tavsif, qism, sifat va Telegram fayl ID’si turadi. UZMOVi’dan olingan yozuvda video biriktirilmagan bo‘lsa, bot tomoshabinga tegishli sahifa havolasini jo‘natadi. Ayrim sahifalar obuna talab qilishi mumkin.
+Bot va Mini App bir xil Neon katalogidan foydalanadi. Video Telegram’da saqlanadi. Neon’da kod, nom, poster manzili, tavsif, qism, sifat va Telegram video ID’si turadi. Bot videoni `sendVideo` orqali chatga yuboradi. Foydalanuvchiga kamida bitta videosi bor kinolar ko‘rsatiladi. Katalog importi faqat film ma’lumotlarini oladi.
+
+## Render’da avtomatik import
+
+Kanal talab qilinmaydi. Alohida Render Background Worker admin hisobidan `@Zakirovs_ai` chatiga katalogdagi kino kodini yuboradi. U mos posterdagi sifat va qism tugmalarini tanlaydi. Kelgan Telegram videosini botga izohi bilan uzatadi va Neon’da kerakli yozuv paydo bo‘lganini tekshiradi. Noutbukda MP4 fayl saqlanmaydi. Manba botining roziligi va tarqatishga ruxsat bo‘lgan katalogdan foydalaning.
+
+1. Avval Render’da GitHub reposidan `render.yaml` orqali **globus-media** veb xizmatini ishga tushiring. `BOT_TOKEN`, `ADMIN_ID` va `DATABASE_URL` ni Render Environment bo‘limiga kiriting. Mavjud katalogni ishlatish uchun o‘sha Neon bazasini ulang. Kompyuterda shu botning boshqa nusxasi ishlamasin. Render’dagi `/health` javobi va Telegram’da `/admin` menyusini tekshiring.
+2. Ishonchli kompyuterda Python 3.12 yordamida `python -m pip install -r requirements-transfer.txt` va `python setup_transfer.py` ni ishga tushiring. [Telegram API ilovangiz](https://my.telegram.org/apps) bergan ID va hash, telefon va tasdiqlash kodini faqat mahalliy terminalga kiriting. Admin sifatida imkon qadar alohida Telegram hisobidan foydalaning.
+3. Sessiya Windows’da `%LOCALAPPDATA%/GlobusMedia/tg-session.txt` ga yoziladi. **Bu sir Telegram hisobiga kirish imkonini beradi.** Uni chatga, GitHub’ga yoki logga yubormang. Hisobdan chiqish uchun Telegram sozlamalaridagi «Qurilmalar» bo‘limidan «Globus Media Import» sessiyasini tugating.
+4. Render’da shu repodan ikkinchi Blueprint yarating. Blueprint Path sifatida `render-worker.yaml` ni tanlang. Bu [pullik fon xizmati](https://render.com/docs/background-workers). Tasdiqlashdan avval narxni tekshiring. `BOT_TOKEN`, `ADMIN_ID`, `DATABASE_URL` veb xizmat bilan bir xil bo‘lsin. Faqat worker’ga `TG_API_ID`, `TG_API_HASH` va yuqoridagi fayl qiymatini `TG_SESSION` sifatida kiriting. Sessiya qiymatini ishchi nusxalar orasida bo‘lishmang.
+5. `IMPORT_CODES=all` Neon’dagi UZMOVi kodlarini kichikdan kattaga navbatga qo‘yadi. Bir nechta kod bilan sinash uchun `IMPORT_CODES=9219,9165` kabi ro‘yxat bering. Navbat tayyor bo‘lgach botda admin sifatida `/import` ni ochib **Boshlash** tugmasini bosing. Shundan keyin noutbukni o‘chirish mumkin.
+6. `/import` navbatni ko‘rsatadi. `/import stop` yangi so‘rovlarni to‘xtatadi. `/import start` davom ettiradi. `/import retry` tekshirilmagan kodlarni qaytaradi. Render xizmati uchun to‘lovni to‘xtatish Render boshqaruv panelida amalga oshiriladi.
+
+Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Telegram belgilagan kutish muddati saqlanadi. Muvaffaqiyatli kodlar orasida kamida 5 soniya tanaffus bor. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
 
 ## Windows’da ishga tushirish
 
-1. Python 3.12 bilan `KinoBot.cmd` faylini oching. Birinchi ishga tushirish uchun `.env.example` nusxasini `.env` nomi bilan saqlab, `BOT_TOKEN`, `ADMIN_ID` va Neon bergan `DATABASE_URL` qiymatlarini to‘ldiring. Bu kompyuterda ular allaqachon kiritilgan.
+1. Birinchi ishga tushirish uchun `.env.example` nusxasini `.env` nomi bilan saqlab, `BOT_TOKEN`, `ADMIN_ID` va Neon bergan `DATABASE_URL` qiymatlarini to‘ldiring. Python 3.12 bilan `KinoBot.cmd` faylini oching.
 2. Vaqtinchalik HTTPS uchun `WEBAPP_URL` bo‘sh qoladi. Skript Cloudflare tunnelini ishga tushiradi. Yangi manzil Telegram menyusiga avtomatik yoziladi. Agar manzil endi yaratilgan bo‘lsa, DNS yangilanishi biroz vaqt olishi mumkin.
 3. Telegram’da [Globus Media](https://t.me/Globus_Mediabot) botini ochib, `/start` yuboring. Eski xabardagi tugma oldingi manzilga ishora qilishi mumkin. Yangilangan «Kinolar» menyusini ishlating.
 4. Kompyuter yoqilgan va internetga ulangan bo‘lsin. Bir vaqtda botning bitta nusxasi ishlasin.
 
 ## Kino qo‘shish
 
-Katalogdagi 6012-kodli serialni qisqa `3` kodi bilan ham ochish mumkin. Bot birinchi qismni yuboradi. Qolgan qismlar pastdagi tugmalarda ko‘rinadi. Botda tayyor fayl bo‘lmasa, o‘sha qismning UZMOVi sahifasi yuboriladi. Sifat tanlansa, keyingi qismda ham shu sifat bor bo‘lsa saqlanadi.
+Katalogdagi 6012-kodli serialni qisqa `3` kodi bilan ham ochish mumkin. Bot mavjud qismlarning birinchisini yuboradi. Qolgan yuklangan qismlar pastdagi tugmalarda ko‘rinadi. Sifat tanlansa, keyingi qismda ham shu sifat bor bo‘lsa saqlanadi.
+
+Telegram’da tayyor videolarni birgalikda tanlang va izohini saqlab, admin hisobidan botga forward qiling. Masalan, `🎬 Ajrashaman 2026`, `📺 720p`, `🔢 Kod: 9219` yozilgan video 9219-kodga birikadi. Serial izohida `4-qism` kabi raqam ham bo‘lsin. Sifat izohdan yoki standart balandlikdan olinadi. Bir kod, qism va sifatga ikkinchi video yozilmaydi.
+
+Izohdan aniqlab bo‘lmasa, videoga javob qilib `/bind 3 4` yuboring. Bot uni 3-koddagi serialning 4-qismiga biriktiradi. Oddiy filmga `/bind 9262` yetarli. Keng ekranli filmning sifatini qo‘lda belgilash uchun `/bind 9219 1 720p` yozing. Telegram’da hujjat sifatida yuborilgan faylni galereyadan video qilib qayta yuboring.
 
 Admin `/admin` orqali yo‘riqnomani ochadi. Faqat tarqatishga ruxsat berilgan videolarni yuboring. Har bir sifat va qism uchun tegishli faylni alohida yuboring. Video avtomatik ravishda boshqa sifatga aylantirilmaydi.
 
@@ -26,6 +43,17 @@ Yangi filmga poster qo‘shish uchun izohning ikkinchi satriga ochiq HTTPS rasm 
 
 ## Ommaviy import
 
+### Telegram tarixidan tanlab ko‘chirish
+
+Oddiy forward uchun qo‘shimcha sozlama kerak emas. Katta arxiv uchun ixtiyoriy `transfer_videos.py` odatda ko‘rsatilgan bot yoki kanal tarixida mavjud, tarqatishga ruxsatli videolarni uzatadi. Himoyalangan, takroriy yoki kodi aniqlanmagan videolar o‘tkazib yuboriladi. Telegram fayllarni o‘z serverlari orasida uzatadi.
+
+1. Bot ishlab turganida `python -m pip install -r requirements-transfer.txt` buyrug‘ini ishlating. Shaxsiy [Telegram API](https://my.telegram.org) ma’lumotlarini faqat mahalliy `.env` dagi `TG_API_ID` va `TG_API_HASH` maydonlariga kiriting. Tasdiqlash kodini faqat o‘z terminalingizda kiriting. Telegram sessiyasi tezkor xotirada turadi va yakunda yopiladi.
+2. `python transfer_videos.py --source @arxiv_nomi --code 9219 --limit 200` so‘nggi 200 xabarda mos videolarni tekshiradi. Bu bosqichda video jo‘natilmaydi.
+3. Natija to‘g‘ri bo‘lsa, buyruq oxiriga `--apply` qo‘shing. Barcha ruxsatli videolar uchun `--code 9219` o‘rnida `--all` ishlating. Har bir guruh bot bazasida tasdiqlangach navbatdagisi yuboriladi. To‘xtab qolsa, buyruqni qaytadan ishlatish mumkin.
+4. `python transfer_videos.py --source @Zakirovs_ai --code 9219 --request --apply` shu filmning yetishmagan sifatlarini so‘raydi. `--request --all` faqat chat tarixidagi posterlarni tekshiradi. Neon katalogi bo‘yicha so‘rov yuborish uchun yuqoridagi worker ishlatiladi.
+
+### Katalog va CSV
+
 - `python genres.py` UZMOVi’dagi Hind kinolari, qo‘rqinchli filmlar va komediya sahifalaridan katalog filtrlarini to‘ldiradi. Dastur ishga tushganda va keyin har soatda UZMOVi’ning kunlik TOP 10 reytingini yangilaydi.
 
 - `python sync_catalog.py --all` ochiq sayt xaritasidan filmlar va serial qismlarining sahifa manzillarini, ro‘yxatlardan posterlarni oladi. Mavjud video ID’lari saqlanadi. Batafsil ma’lumot birinchi ochishda olinadi.
@@ -37,10 +65,6 @@ code,part,quality,kind,file_id
 6012,3,1080p,video,OTHER_TELEGRAM_FILE_ID
 ```
 
-## Keyinchalik Render’ga ko‘chirish
-
-Repoda `render.yaml` tayyor. Mahalliy nusxani to‘xtatib, Render Blueprint orqali ulash va uchta maxfiy parametrni Render sozlamalarida kiritish mumkin. Render manzili va webhook siri avtomatik olinadi. Telegram yangilanishlari `/telegram` yo‘liga keladi. `/health` serverni tekshiradi. Mahalliy rejimga qaytishda avval Render nusxasini to‘xtating va bot webhook’ini o‘chiring.
-
 `.env`, video fayllar, loglar va CSV fayllar Git’dan chiqarilgan. Chat yoki skrinshotda ko‘ringan kalitlarni yangilaganda yangi qiymatlarni `.env`ga qo‘yib botni qayta ishga tushiring.
 
 ## Sinovlar
@@ -48,5 +72,3 @@ Repoda `render.yaml` tayyor. Mahalliy nusxani to‘xtatib, Render Blueprint orqa
 `python -X utf8 -m unittest -v` Telegram’ga xabar jo‘natmasdan bot, sifat, qism, admin, API imzosi hamda webhook’ni tekshiradi.
 
 [Telegram Mini Apps](https://core.telegram.org/bots/webapps) · [Telegram Bot API](https://core.telegram.org/bots/api) · [UZMOVi](https://uzmovi.net/) · [Render Blueprint](https://render.com/docs/blueprint-spec)
-
-# Globus-Media-Net-

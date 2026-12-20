@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="uz">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#090e19" />
+    <title>Globus Media · Kinolar va seriallar</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%23ff3859'/%3E%3Cpath fill='white' d='M12 8v16l12-8Z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css" />
+    <link
+      rel="preload"
+      href="/manrope.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div id="lights" aria-hidden="true"></div>
+    <header>
+      <div class="wrap top">
+        <button
+          class="logo"
+          data-tab="home"
+          aria-label="Globus Media bosh sahifa"
+        >
+          <svg width="43" height="43" viewBox="0 0 48 48" aria-hidden="true">
+            <circle cx="24" cy="24" r="18.5" fill="#ff3859" />
+            <ellipse
+              cx="24"
+              cy="24"
+              rx="23"
+              ry="9"
+              transform="rotate(-30 24 24)"
+              fill="none"
+              stroke="#ffc4ce"
+              stroke-width="2.4"
+            />
+            <circle cx="24" cy="24" r="13" fill="#ff3859" />
+            <path
+              d="M19 15.7 Q19 14 21 15L34 23 Q35 24 34 25 L21 33 Q19 34 19 32Z"
+              fill="white"
+            />
+            <path d="M8 12L11 3 21 6 17 12Z" fill="#d92046" />
+            <path
+              d="M6 14L19 9"
+              stroke="#fff"
+              stroke-width="4.4"
+              stroke-linecap="round"
+            />
+            <circle cx="10.5" cy="3.3" r="3.3" fill="white" />
+          </svg>
+          <span>Globus<b>Media</b></span>
+        </button>
+        <nav id="nav" aria-label="Asosiy menyu"></nav>
+        <div class="spacer"></div>
+        <label class="find"
+          ><i data-icon="search"></i
+          ><input
+            id="query"
+            maxlength="100"
+            type="search"
+            autocomplete="off"
+            placeholder="Kino nomi yoki kodi"
+            aria-label="Kino nomi yoki kodi"
+        /></label>
+        <button
+          id="snowToggle"
+          class="round"
+          aria-label="Qorni o‘chirish"
+          title="Qor effektini boshqarish"
+        >
+          <i data-icon="snow"></i>
+        </button>
+      </div>
+    </header>
+    <main id="main" class="wrap">
+      <div id="home">
+        <div
+          id="hero"
+          class="hero shimmer"
+          aria-label="Tavsiya etilgan filmlar"
+        ></div>
+        <div id="quick" class="genreRow" aria-label="Katalog filtrlari"></div>
+        <div id="shelves"></div>
+      </div>
+      <section id="catalog" hidden>
+        <div class="sectionHead"><h2 id="heading"></h2></div>
+        <div class="chips" id="filters"></div>
+        <div class="genreRow" id="genres"></div>
+        <div class="grid" id="grid"></div>
+        <button class="more" hidden id="more">Ko‘proq ko‘rsatish</button>
+      </section>
+    </main>
+    <div id="snow" aria-hidden="true"></div>
+    <dialog id="detail" aria-label="Film haqida">
+      <button class="round close" aria-label="Yopish" id="close">
+        <i data-icon="x"></i>
+      </button>
+      <div id="body"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

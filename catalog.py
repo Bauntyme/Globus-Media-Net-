@@ -1,0 +1,318 @@
+"""Shared Neon store. Only the server can read Telegram file identifiers."""
+
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from contextlib import contextmanager
+from pathlib import Path
+
+import psycopg2
+from dotenv import load_dotenv
+from psycopg2.extras import Json, RealDictCursor, execute_values
+from psycopg2.pool import ThreadedConnectionPool
+
+from import_queue import SCHEMA as IMPORT_SCHEMA
+
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env", interpolate=False)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS gm_films (
+ code text PRIMARY KEY CHECK (code ~ '^[0-9]{1,12}$'),
+ title text NOT NULL, search text NOT NULL,
+ poster text NOT NULL DEFAULT '', banner text NOT NULL DEFAULT '',
+ source text NOT NULL DEFAULT '', holiday boolean NOT NULL DEFAULT false,
+ info jsonb NOT NULL DEFAULT '{}', episodes jsonb NOT NULL DEFAULT '{}',
+ added timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS gm_videos (
+ code text REFERENCES gm_films ON DELETE CASCADE,
+ episode int NOT NULL CHECK(episode>=1), quality int NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('video','document')), file_id text NOT NULL,
+ PRIMARY KEY(code,episode,quality)
+);
+CREATE INDEX IF NOT EXISTS gm_films_sort ON gm_films ((code::bigint) DESC);
+CREATE TABLE IF NOT EXISTS gm_genres (
+ genre text NOT NULL,code text REFERENCES gm_films(code) ON DELETE CASCADE,
+ PRIMARY KEY(genre,code));
+CREATE TABLE IF NOT EXISTS gm_rank (
+ position int PRIMARY KEY, code text REFERENCES gm_films(code) ON DELETE CASCADE,
+ updated timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS gm_rank_code ON gm_rank(code);
+"""
+GENRE_NAMES = {"india": "Hind kinolari", "horror": "Qo‘rqinchli", "comedy": "Komediya"}
+
+
+def resolve_code(code):
+    return "6012" if code == "3" else code
+
+
+FIELDS = """f.code,title,poster,banner,holiday,info,source,
+ greatest(jsonb_array_length(jsonb_path_query_array(episodes,'$.*')),
+   (SELECT CASE WHEN max(v.episode)>1 THEN count(DISTINCT v.episode) ELSE 0 END
+     FROM gm_videos v WHERE v.code=f.code AND v.kind='video')) AS parts,
+ EXISTS(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video') AS ready"""
+
+
+def normalize(s):
+    return " ".join(re.sub(r"['‘’ʻʼ`´-]", "", s.casefold()).split())
+
+
+def valid_code(s):
+    return isinstance(s, str) and s.isascii() and s.isdigit() and len(s) <= 12
+
+
+class Store:
+    def __init__(self):
+        self.pool = ThreadedConnectionPool(
+            1, 7, os.environ["DATABASE_URL"], connect_timeout=10
+        )
+        self.slots = threading.BoundedSemaphore(7)
+        self.recent = OrderedDict()
+        self.lock = threading.Lock()
+        self.revision = 0
+        with self.cursor() as cur:
+            cur.execute(SCHEMA + IMPORT_SCHEMA)
+
+    @contextmanager
+    def cursor(self, readonly=False):
+        with self.slots:
+            conn = self.pool.getconn()
+            try:
+                if readonly:
+                    # A single SELECT does not need a network trip for BEGIN and COMMIT.
+                    conn.autocommit = True
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        yield cur
+                else:
+                    with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        yield cur
+            finally:
+                if readonly and not conn.closed:
+                    conn.autocommit = False
+                self.pool.putconn(conn, close=bool(conn.closed))
+
+    def read(self, sql, params=()):
+        for attempt in range(2):
+            try:
+                with self.cursor(readonly=True) as cur:
+                    cur.execute(sql, params)
+                    return cur.fetchall()
+            except (psycopg2.InterfaceError, psycopg2.OperationalError):
+                if attempt:
+                    raise
+
+    def sync(self, films):
+        rows = [
+            (
+                code,
+                d["title"],
+                normalize(d["title"]),
+                d.get("poster", ""),
+                d.get("banner", ""),
+                d["source"],
+                d.get("holiday", False),
+                Json(d.get("episodes", {})),
+                Json(d.get("info", {})),
+            )
+            for code, d in films.items()
+        ]
+        if not rows:
+            return
+        with self.cursor() as cur:
+            execute_values(
+                cur,
+                """INSERT INTO gm_films AS f
+                (code,title,search,poster,banner,source,holiday,episodes,info) VALUES %s
+                ON CONFLICT(code) DO UPDATE SET
+                source=excluded.source,
+                title=CASE WHEN excluded.poster='' OR f.info ? 'facts' THEN f.title ELSE excluded.title END,
+                search=CASE WHEN excluded.poster='' OR f.info ? 'facts' THEN f.search ELSE excluded.search END,
+                poster=coalesce(nullif(excluded.poster,''),f.poster),
+                banner=coalesce(nullif(excluded.banner,''),f.banner),
+                holiday=f.holiday OR excluded.holiday,
+                episodes=CASE WHEN excluded.episodes='{}' THEN f.episodes ELSE excluded.episodes END,
+                info=excluded.info || f.info WHERE f.source<>''""",
+                rows,
+                page_size=1500,
+            )
+
+    def _listing(self, category="all", query="", start=0, limit=24, genre=""):
+        if genre and genre not in GENRE_NAMES:
+            raise ValueError("Janr topilmadi")
+        query = resolve_code(query)
+        filters = {
+            "popular": "true",
+            "all": "true",
+            "winter": "holiday",
+            "series": "episodes<>'{}' OR EXISTS "
+            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND episode>1)",
+            "movies": "episodes='{}' AND NOT EXISTS "
+            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND episode>1)",
+            "featured": "(banner<>'' OR poster<>'')",
+            "ready": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video')",
+            "random": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video')",
+        }
+        order = "(source='') DESC, (poster<>'') DESC, f.code::bigint DESC"
+        if category == "all" and not query and not genre:
+            order = "f.code::bigint ASC, f.code ASC"
+        elif category == "random":
+            order = "random()"
+        if category == "featured":
+            order = "holiday DESC, f.code::bigint DESC"
+        join = ""
+        rank = "NULL::int"
+        values = [category]
+        if category == "popular":
+            join = " JOIN gm_rank r ON r.code=f.code"
+            rank = "r.position"
+            order = "r.position ASC"
+        if genre:
+            join += " JOIN gm_genres g ON g.code=f.code AND g.genre=%s"
+            values.append(genre)
+        return (
+            f"""SELECT %s::text AS section, {rank} AS rank, {FIELDS} FROM gm_films f {join} WHERE ({filters[category]})
+                   AND EXISTS (SELECT FROM gm_videos available WHERE available.code=f.code
+                               AND available.kind='video' AND available.file_id<>'')
+                   AND (strpos(search,%s)>0 OR f.code=%s)
+                   ORDER BY (f.code=%s) DESC,{order} LIMIT %s OFFSET %s""",
+            (*values, normalize(query), query, query, limit, start),
+        )
+
+    def list(self, category="all", query="", start=0, limit=24, genre=""):
+        return self.read(*self._listing(category, query, start, limit, genre))
+
+    def home(self):
+        result = {
+            k: []
+            for k in ("featured", "popular", "winter", "ready", "movies", "series")
+        }
+        statements, values = [], []
+        for name in result:
+            sql, params = self._listing(name, limit=12)
+            statements.append("(" + sql + ")")
+            values.extend(params)
+        for row in self.read(" UNION ALL ".join(statements), values):
+            result[row["section"]].append(row)
+        return result
+
+    def get(self, code):
+        code = resolve_code(code)
+        with self.lock:
+            revision = self.revision
+            entry = self.recent.get(code)
+            if entry and time.monotonic() < entry[0]:
+                self.recent.move_to_end(code)
+                return entry[1]
+        rows = self.read(
+            f"""SELECT {FIELDS},episodes, coalesce((SELECT jsonb_agg(
+                  jsonb_build_array(episode,quality,kind,file_id) ORDER BY episode,quality DESC)
+                  FROM gm_videos WHERE code=f.code AND kind='video'),'[]') AS files
+                  FROM gm_films f WHERE code=%s""",
+            (code,),
+        )
+        if rows:
+            film = rows[0]
+            files = film.pop("files")
+            film["versions"] = [r[:2] for r in files]
+            film["_media"] = {
+                (ep, q): {"kind": kind, "file_id": fid} for ep, q, kind, fid in files
+            }
+            with self.lock:
+                if self.revision != revision:
+                    return film
+                self.recent[code] = (time.monotonic() + 25, film)
+                if len(self.recent) > 256:
+                    self.recent.popitem(last=False)
+            return film
+
+    def invalidate(self, code):
+        with self.lock:
+            self.revision += 1
+            self.recent.pop(code, None)
+
+    def media(self, code, episode, quality):
+        rows = self.read(
+            """SELECT title,kind,file_id,v.quality FROM gm_films f JOIN gm_videos v USING(code)
+           WHERE f.code=%s AND episode=%s AND quality=%s AND kind='video'""",
+            (code, episode, quality),
+        )
+        return rows[0] if rows else None
+
+    def attach_video(self, code, part, quality, file_id):
+        """Attach an existing Telegram video without modifying catalog metadata."""
+        if not file_id:
+            raise ValueError("Telegram video ID topilmadi")
+        with self.cursor() as cur:
+            cur.execute(
+                """WITH inserted AS (
+                     INSERT INTO gm_videos(code,episode,quality,kind,file_id)
+                     SELECT code,%s,%s,'video',%s FROM gm_films WHERE code=%s
+                     ON CONFLICT (code,episode,quality) DO UPDATE
+                     SET kind='video',file_id=excluded.file_id
+                     WHERE gm_videos.kind='document' RETURNING code
+                   )
+                   SELECT title, EXISTS (SELECT FROM inserted) AS added
+                   FROM gm_films WHERE code=%s""",
+                (part, quality, file_id, code, code),
+            )
+            row = cur.fetchone()
+        if not row:
+            return "missing", ""
+        if row["added"]:
+            self.invalidate(code)
+        return ("added" if row["added"] else "exists"), row["title"]
+
+    def upload(self, code, title, part, quality, kind, file_id, poster="", about=""):
+        if kind != "video" or not file_id:
+            raise ValueError("Telegram videosi kerak")
+        with self.cursor() as cur:
+            cur.execute(
+                """INSERT INTO gm_films(code,title,search,poster,info)
+                  VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (
+                    code,
+                    title,
+                    normalize(title),
+                    poster,
+                    Json({"about": about} if about else {}),
+                ),
+            )
+            cur.execute(
+                """SELECT title,search FROM gm_films WHERE code=%s FOR UPDATE""",
+                (code,),
+            )
+            film = cur.fetchone()
+            if title != "-" and normalize(title) != film["search"]:
+                return "mismatch", film["title"]
+            cur.execute(
+                """INSERT INTO gm_videos VALUES(%s,%s,%s,%s,%s)
+                      ON CONFLICT (code,episode,quality) DO UPDATE
+                      SET kind='video',file_id=excluded.file_id
+                      WHERE gm_videos.kind='document' RETURNING quality""",
+                (code, part, quality, kind, file_id),
+            )
+            if not cur.fetchone():
+                return "exists", film["title"]
+            if poster or about:
+                cur.execute(
+                    """UPDATE gm_films SET poster=coalesce(nullif(%s,''),poster),
+                           info=info || %s WHERE code=%s""",
+                    (poster, Json({"about": about} if about else {}), code),
+                )
+        self.invalidate(code)
+        return "added", film["title"]
+
+    def delete(self, code):
+        with self.cursor() as cur:
+            cur.execute("DELETE FROM gm_videos WHERE code=%s", (code,))
+            count = cur.rowcount
+            cur.execute("DELETE FROM gm_films WHERE code=%s AND source=''", (code,))
+        self.invalidate(code)
+        return count
+
+    def counts(self):
+        return self.read("""SELECT count(*) AS total, count(nullif(poster,'')) AS posters,
+            count(nullif(episodes,'{}')) AS series, (select count(*) from gm_videos where kind='video') AS files
+            FROM gm_films""")[0]
