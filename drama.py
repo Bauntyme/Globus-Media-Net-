@@ -215,9 +215,9 @@ def probe_once(db):
 
     with db.cursor() as cur:
         cur.execute(
-            "CREATE TABLE IF NOT EXISTS gm_anime_probe4(bot text PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
+            "CREATE TABLE IF NOT EXISTS gm_anime_probe5(bot text PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
         )
-    if db.read("SELECT 1 FROM gm_anime_probe4 LIMIT 1"):
+    if db.read("SELECT 1 FROM gm_anime_probe5 LIMIT 1"):
         return
 
     def dump(msg):
@@ -241,9 +241,11 @@ def probe_once(db):
             "video": bool(msg.video),
             "doc": bool(msg.document),
             "noforwards": bool(msg.noforwards),
-            "text": (msg.raw_text or "")[:500],
-            "buttons": btns[:8],
+            "text": (msg.raw_text or "")[:600],
+            "buttons": btns[:10],
             "file_name": getattr(f, "name", None) if f else None,
+            "height": getattr(f, "height", None) if f else None,
+            "width": getattr(f, "width", None) if f else None,
         }
 
     sec = secondary(db, db.staff)
@@ -262,96 +264,92 @@ def probe_once(db):
             flood_sleep_threshold=0,
         )
         client.connect()
-
-        # 1. @topanimeuz_bot: pick Uzbek, then test /start a_153 and /start a_1
-        e1 = {"account": account.admin, "steps": []}
+        src = client.get_entity("@topanimeuz_bot")
+        e = {"account": account.admin, "steps": []}
         try:
-            src = client.get_entity("@topanimeuz_bot")
-            s = client.send_message(src, "/start a_153")
-            time.sleep(2.5)
-            msgs = list(client.iter_messages(src, min_id=s.id, limit=8, reverse=True))
-            e1["steps"].append({"q": "/start a_153", "msgs": [dump(m) for m in msgs]})
-            for m in msgs:
-                uz = next(
-                    (
-                        b
-                        for row in (m.buttons or [])
-                        for b in row
-                        if b.data and "zbek" in (b.text or "")
-                    ),
-                    None,
+            for q in ("153", "1", "999999"):
+                s = client.send_message(src, q)
+                time.sleep(2.5)
+                msgs = list(
+                    client.iter_messages(src, min_id=s.id, limit=8, reverse=True)
                 )
-                if uz:
-                    uz.click()
-                    time.sleep(2.5)
-                    after = list(
-                        client.iter_messages(src, min_id=s.id, limit=10, reverse=True)
-                    )
-                    e1["steps"].append(
-                        {"click": uz.text, "msgs": [dump(x) for x in after]}
-                    )
-                    break
-            for cmd in ("/start a_153", "/start a_1"):
-                s2 = client.send_message(src, cmd)
-                time.sleep(3.0)
-                m2 = list(
-                    client.iter_messages(src, min_id=s2.id, limit=10, reverse=True)
-                )
-                e1["steps"].append({"q": cmd, "msgs": [dump(m) for m in m2]})
-                btn = next(
-                    (
-                        b
-                        for m in m2
-                        for row in (m.buttons or [])
-                        for b in row
-                        if b.data
-                        and not getattr(b.button, "requires_password", False)
-                        and any(ch.isdigit() for ch in (b.text or ""))
-                    ),
-                    None,
-                )
-                if btn:
-                    btn.click()
-                    time.sleep(3.0)
-                    m3 = list(
-                        client.iter_messages(src, min_id=s2.id, limit=12, reverse=True)
-                    )
-                    e1["steps"].append(
-                        {"click": btn.text, "msgs": [dump(x) for x in m3]}
-                    )
-                    break
+                e["steps"].append({"q": q, "msgs": [dump(m) for m in msgs]})
+                if q == "153":
+                    cur_msgs = msgs
+                    last_id = s.id
+                    for _step in range(5):
+                        pick = None
+                        for m in cur_msgs:
+                            for row in m.buttons or []:
+                                for b in row:
+                                    if not b.data:
+                                        continue
+                                    txt = (b.text or "").casefold()
+                                    if any(
+                                        k in txt
+                                        for k in (
+                                            "tomosha",
+                                            "o'zbek",
+                                            "oʻzbek",
+                                            "anibro",
+                                            "fasl",
+                                            "1-qism",
+                                        )
+                                    ) or txt.strip() in ("1", "1-12", "1-13"):
+                                        pick = b
+                                        break
+                                if pick:
+                                    break
+                            if pick:
+                                break
+                        if not pick:
+                            for m in cur_msgs:
+                                for row in m.buttons or []:
+                                    for b in row:
+                                        txt = (b.text or "").casefold()
+                                        if b.data and not any(
+                                            x in txt
+                                            for x in (
+                                                "sevimli",
+                                                "baholash",
+                                                "izoh",
+                                                "menyu",
+                                                "orqaga",
+                                            )
+                                        ):
+                                            pick = b
+                                            break
+                                    if pick:
+                                        break
+                                if pick:
+                                    break
+                        if not pick:
+                            break
+                        res = pick.click()
+                        time.sleep(3.0)
+                        cur_msgs = list(
+                            client.iter_messages(
+                                src, min_id=last_id, limit=12, reverse=True
+                            )
+                        )
+                        e["steps"].append(
+                            {
+                                "click": pick.text,
+                                "cb": getattr(res, "message", None),
+                                "msgs": [dump(x) for x in cur_msgs],
+                            }
+                        )
+                        if any(x.video for x in cur_msgs):
+                            break
+                        if cur_msgs:
+                            last_id = cur_msgs[-1].id - 1
         except Exception as exc:  # noqa: BLE001 - diagnostic probe
-            e1["error"] = f"{type(exc).__name__}: {exc}"
+            e["error"] = f"{type(exc).__name__}: {exc}"
         with db.cursor() as cur:
             cur.execute(
-                "INSERT INTO gm_anime_probe4(bot, data) VALUES (%s, %s) ON CONFLICT (bot) DO NOTHING",
-                ("@topanimeuz_bot", Json(e1)),
+                "INSERT INTO gm_anime_probe5(bot, data) VALUES (%s, %s) ON CONFLICT (bot) DO NOTHING",
+                ("@topanimeuz_bot", Json(e)),
             )
-
-        # 2. Other anime bots
-        for username, cmds in (
-            ("@Animeuzbf2bot", ("/start 1", "/start anime_1")),
-            ("@uzb_animebot", ("/start", "1")),
-            ("@amediatv_bot", ("/start", "1")),
-        ):
-            e2 = {"account": account.admin, "steps": []}
-            try:
-                src2 = client.get_entity(username)
-                for cmd in cmds:
-                    s = client.send_message(src2, cmd)
-                    time.sleep(2.5)
-                    ms = list(
-                        client.iter_messages(src2, min_id=s.id, limit=8, reverse=True)
-                    )
-                    e2["steps"].append({"q": cmd, "msgs": [dump(m) for m in ms]})
-                time.sleep(1.0)
-            except Exception as exc:  # noqa: BLE001 - diagnostic probe
-                e2["error"] = f"{type(exc).__name__}: {exc}"
-            with db.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO gm_anime_probe4(bot, data) VALUES (%s, %s) ON CONFLICT (bot) DO NOTHING",
-                    (username, Json(e2)),
-                )
     finally:
         if client and client.is_connected():
             client.disconnect()
