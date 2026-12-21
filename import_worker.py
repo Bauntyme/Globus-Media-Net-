@@ -31,8 +31,41 @@ from transfer_videos import (
 )
 
 
-def part_buttons(card, code, by_title=None):
-    if not matches_card(card, code, by_title):
+def range_buttons(card):
+    """Read inclusive episode tabs, excluding the active bullet-marked tab."""
+    tabs = {}
+    for row in card.buttons or []:
+        for button in row:
+            match = re.fullmatch(
+                r"\s*([•●·]?)\s*([0-9]{1,5})\s*[-–—−]\s*([0-9]{1,5})\s*", button.text
+            )
+            if not match:
+                continue
+            lo, hi = int(match[2]), int(match[3])
+            if 1 <= lo <= hi:
+                selectable = (
+                    not match[1]
+                    and button.data
+                    and not getattr(button.button, "requires_password", False)
+                )
+                tabs[lo, hi] = button if selectable else None
+    return tabs
+
+
+def part_buttons(card, code, by_title=None, *, linked_id=None):
+    # A generic prompt must be an edit of the same message or a direct reply.
+    if not matches_card(card, code, by_title) and (
+        not linked_id
+        or linked_id
+        not in (getattr(card, "id", None), getattr(card, "reply_to_msg_id", None))
+        or card.out
+        or card.noforwards
+        or not re.fullmatch(
+            r"\s*📺?\s*Qismni tanlang\s*👇?\s*(?:\(🔴\s*[-–—]\s*ko['‘’ʻ]?rilganlar\))?\s*",
+            card.raw_text or "",
+            re.IGNORECASE,
+        )
+    ):
         return {}
     parts = {}
     for row in card.buttons or []:
@@ -40,7 +73,7 @@ def part_buttons(card, code, by_title=None):
             if not button.data or getattr(button.button, "requires_password", False):
                 continue
             label = re.sub(r"[\ufe0f\u20e3]", "", button.text).strip(
-                " 📺🎬📥▶🔹🔸✅🔢⬇"
+                " 📺🎬📥▶🔴🔹🔸✅🔢⬇"
             )
             match = PART.fullmatch(label)
             number = (match[1] or match[2]) if match else label
@@ -173,10 +206,14 @@ class Importer:
             first_missing = next(
                 (i for i in range(1, self.last + 1) if i not in self.existing_parts), 1
             )
-            if min(part_buttons(card, code, self.by_title)) > first_missing:
+            if min(part_buttons(card, code, self.by_title)) > first_missing and not any(
+                lo <= first_missing <= hi and btn
+                for (lo, hi), btn in range_buttons(card).items()
+            ):
                 card = None
         else:
             card = next((m for m in cards if not PART.search(m.raw_text)), None)
+        request_id = None
         if card is None:
             if self.complete(film, have)[0] == "done":
                 return "done", ""
@@ -196,20 +233,25 @@ class Importer:
                 return "done", ""
             self.queue.check(code)
             sent = self.client.send_message(self.source, code)
+            request_id = sent.id
             card = wait_for(
                 self.client,
                 self.source,
                 sent.id,
-                lambda m: is_card(m) or video_key(m, film, self.by_title),
+                lambda m: (
+                    is_card(m)
+                    or part_buttons(m, code, self.by_title, linked_id=request_id)
+                    or video_key(m, film, self.by_title)
+                ),
             )
             if card.video and not is_card(card):
                 return self.direct(card, sent.id, film, have)
             if card.video:
                 self.store([card], film, have)
         qualities = options(card, code, by_title=self.by_title)
-        parts = part_buttons(card, code, self.by_title)
+        parts = part_buttons(card, code, self.by_title, linked_id=request_id)
         if parts:
-            return self.series(card, film, have)
+            return self.series(card, film, have, linked_id=request_id)
         if qualities:
             for quality, button in qualities.items():
                 expected = set(map(int, film["episodes"])) - self.existing_parts
@@ -239,15 +281,17 @@ class Importer:
         # Some series expose the quality first, then the episode keyboard.
         code = film["code"]
 
+        linked_id = getattr(card, "id", None)
+
         def matches(msg):
-            if part_buttons(msg, code, self.by_title):
+            if part_buttons(msg, code, self.by_title, linked_id=linked_id):
                 return True
             key = video_key(msg, film, self.by_title)
             return key and key.quality == quality
 
         response = self.press(code, card, button, matches)
-        if part_buttons(response, code, self.by_title):
-            return self.series(response, film, have, quality)
+        if part_buttons(response, code, self.by_title, linked_id=linked_id):
+            return self.series(response, film, have, quality, linked_id=linked_id)
         elif film["episodes"] or film.get("parts"):
             return self.direct(
                 response, response.id - 1, film, have, check_complete=False
@@ -255,17 +299,22 @@ class Importer:
         else:
             self.store([response], film, have)
 
-    def series(self, card, film, have, quality=None):
+    def series(self, card, film, have, quality=None, *, linked_id=None):
         code = film["code"]
         completed = self.queue.completed(code) if have and quality is None else set()
         seen = set()
+        visited = set()
         while True:
-            parts = part_buttons(card, code, self.by_title)
+            parts = part_buttons(card, code, self.by_title, linked_id=linked_id)
             if not parts.keys() - seen:
                 return "review", "Qismlar sahifasi takrorlandi"
+            tabs = range_buttons(card)
             button = next_page(card)
-            # A further page guarantees at least one more episode.
-            self.last = max(self.last, max(parts) + int(bool(button)))
+            self.last = max(
+                self.last,
+                max(parts) + int(bool(button) and not tabs),
+                max((hi for _, hi in tabs), default=0),
+            )
             self.queue.remember_page(code, self.last)
             for ep in sorted(parts.keys() - seen):
                 seen.add(ep)
@@ -282,14 +331,42 @@ class Importer:
                     return "review", f"{ep}-qism tasdiqlanmadi"
                 if quality is None:
                     self.queue.mark_part(code, ep)
-            if not button:
-                return self.complete(film, have) if quality is None else None
-            card = self.press(
-                code,
-                card,
-                button,
-                lambda msg: bool(part_buttons(msg, code, self.by_title).keys() - seen),
+            # Jump directly over tabs whose episodes already exist in Neon.
+            covered = (
+                self.existing_parts
+                | seen
+                | {k.episode for k in have if quality is None or k.quality == quality}
             )
+            target = None
+            for (lo, hi), tab in sorted(tabs.items()):
+                if (
+                    tab
+                    and (lo, hi) not in visited
+                    and any(n not in covered for n in range(lo, hi + 1))
+                ):
+                    target = (lo, hi)
+                    visited.add(target)
+                    button = tab
+                    break
+            if not button or (
+                tabs
+                and not target
+                and all(n in covered for n in range(1, self.last + 1))
+            ):
+                return self.complete(film, have) if quality is None else None
+            linked_id = getattr(card, "id", None)
+
+            def changed_page(msg, target=target, linked_id=linked_id):
+                numbers = part_buttons(
+                    msg, code, self.by_title, linked_id=linked_id
+                ).keys()
+                return bool(numbers - seen) and (
+                    not target
+                    or min(numbers) >= target[0]
+                    and max(numbers) <= target[1]
+                )
+
+            card = self.press(code, card, button, changed_page)
 
     def fetch(self, card, button, film, episode, quality, have):
         def matches(msg):
