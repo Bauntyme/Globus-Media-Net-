@@ -13,7 +13,6 @@ from telethon import errors
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
-import drama
 from access import credentials, secondary
 from catalog import Store, valid_code
 from import_notice import import_state
@@ -607,7 +606,7 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
         client.connect()
         if not client.is_user_authorized() or client.get_me().id != account.admin:
             raise RuntimeError("Import sessiyasini tekshiring.")
-        source = client.get_entity(drama.SOURCE if queue.drama else SOURCE)
+        source = client.get_entity(SOURCE)
         target = client.get_entity("@" + me["username"])
         if (
             not source.bot
@@ -617,9 +616,6 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
             or getattr(source, "noforwards", False)
         ):
             raise RuntimeError("Telegram manbasi yoki botni tekshiring.")
-        if queue.drama:
-            drama.run(client, source, target, queue)
-            return
         importer = Importer(client, source, target, queue.db, queue)
         observe(importer)
         if ready:
@@ -642,7 +638,7 @@ def run_accounts(queue, api):
     db = queue.db
     accounts = [(queue, db.staff, credentials(db, db.staff))]
     other = secondary(db, db.staff)
-    if other and not queue.drama:
+    if other:
         accounts.append((queue.peer(), other, credentials(db, other, second=True)))
     me = api("getMe")
     stopping = threading.Event()
@@ -672,7 +668,7 @@ def main():
             state = import_state(db, api)
             if not state["enabled"] or (
                 (state["delay"] or state.get("tick"))
-                and (state["notice_kind"] not in WATCH or state.get("drama_mode"))
+                and state["notice_kind"] not in WATCH
             ):
                 time.sleep(state.get("tick") or state["delay"] or 20)
                 continue
@@ -681,11 +677,7 @@ def main():
             time.sleep(5)
         else:
             try:
-                queue.drama = db.read(
-                    "SELECT drama_mode FROM gm_import_control WHERE id=1"
-                )[0]["drama_mode"]
-                if not queue.drama:
-                    print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
+                print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
                 run_accounts(queue, api)
             finally:
                 queue.release()

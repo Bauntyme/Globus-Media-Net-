@@ -20,11 +20,7 @@ def notice_text(row):
         return "✅ Avto yuklash uchun kutish muddati tugadi.\n" + (
             "Navbat avtomatik davom etadi." if row["enabled"] else "Import o‘chirilgan."
         )
-    source = (
-        "Telegram"
-        if row["notice_kind"] == "telegram"
-        else ("@Drama_tv_robot" if row.get("drama_mode") else "@Zakirovs_ai")
-    )
+    source = "Telegram" if row["notice_kind"] == "telegram" else "@Zakirovs_ai"
     heading = {
         "silent": "Manba javob bermadi · taxminiy tanaffus",
         "estimate": "Avto yuklash cheklovda · vaqt taxminiy",
@@ -50,7 +46,7 @@ def import_state(db, api):
     """Check the DB clock only. Reserve delivery before doing network I/O."""
     owner = db.staff.owner
     with db.cursor() as cur:
-        cur.execute("""SELECT enabled, drama_mode, notice_kind, notice_owner, notice_message, wait_until,
+        cur.execute("""SELECT enabled, notice_kind, notice_owner, notice_message, wait_until,
             greatest(0,ceil(extract(epoch FROM wait_until-now())))::bigint AS delay,
             greatest(0,ceil(extract(epoch FROM notice_due-now())))::bigint AS due
             FROM gm_import_control WHERE id=1""")

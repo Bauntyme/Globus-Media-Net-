@@ -26,8 +26,6 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
     reason text NOT NULL DEFAULT ''
 );
 ALTER TABLE gm_import_control
-    ADD COLUMN IF NOT EXISTS drama_mode boolean NOT NULL DEFAULT false,
-    ADD COLUMN IF NOT EXISTS resume_movies boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS next_button timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 10,
@@ -44,12 +42,6 @@ INSERT INTO gm_import_control(id) VALUES (1) ON CONFLICT DO NOTHING;
 UPDATE gm_import_control SET notice_kind=CASE WHEN reason LIKE 'Manba cheklovi%' THEN 'source' ELSE 'telegram' END
 WHERE enabled AND wait_until>now() AND notice_kind='' AND
 (reason LIKE 'Manba cheklovi%' OR reason='Telegram kutish vaqti');
-CREATE TABLE IF NOT EXISTS gm_dramas(
- remote int PRIMARY KEY, title text NOT NULL,search text NOT NULL,expected integer NOT NULL,
- poster text NOT NULL DEFAULT '',genres text[] NOT NULL DEFAULT '{}',
- state text NOT NULL DEFAULT 'pending',reason text NOT NULL DEFAULT '',
- retry_at timestamptz NOT NULL DEFAULT now()
-);
 CREATE TABLE IF NOT EXISTS gm_import_queue (
     code text PRIMARY KEY REFERENCES gm_films(code) ON DELETE CASCADE,
     state text NOT NULL DEFAULT 'pending',
@@ -102,7 +94,6 @@ class ImportQueue:
         self.db = db
         self.owner = runner or uuid.uuid4().hex
         self.slot = slot
-        self.drama = False
         self.has_peer = False
         self.codes = []
         self.idle = 0
@@ -201,7 +192,7 @@ class ImportQueue:
         with self.db.cursor() as cur:
             if action in ("start", "stop"):
                 cur.execute(
-                    """UPDATE gm_import_control SET enabled=%s, drama_mode=false,resume_movies=false, reason=CASE WHEN wait_until>now() THEN reason ELSE '' END WHERE id=1""",
+                    """UPDATE gm_import_control SET enabled=%s, reason=CASE WHEN wait_until>now() THEN reason ELSE '' END WHERE id=1""",
                     (action == "start",),
                 )
             elif action == "retry":
@@ -238,7 +229,7 @@ class ImportQueue:
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s, expires=now()+interval '3 minutes'
-                   WHERE id=1 AND enabled AND NOT drama_mode AND wait_until<=now()
+                   WHERE id=1 AND enabled AND wait_until<=now()
                    AND (lease=%s OR expires<=now()) RETURNING id""",
                 (self.owner, self.owner),
             )
@@ -366,10 +357,10 @@ class ImportQueue:
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes'
-              WHERE id=1 AND lease=%s AND enabled AND wait_until<=now() AND drama_mode=%s
+              WHERE id=1 AND lease=%s AND enabled AND wait_until<=now()
               AND (%s::text IS NULL OR EXISTS(SELECT FROM gm_import_queue
                 WHERE code=%s AND state='running' AND runner=%s AND slot=%s)) RETURNING id""",
-                (self.owner, self.drama, code, code, self.owner, self.slot),
+                (self.owner, code, code, self.owner, self.slot),
             )
             if not cur.fetchone():
                 raise Paused

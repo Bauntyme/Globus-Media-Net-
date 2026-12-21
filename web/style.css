@@ -1174,39 +1174,3 @@ dd {
     scroll-behavior: auto !important;
   }
 }
-
-#quick [data-tab="dramas"] {
-  background: #f1d6e7;
-  color: #30132b;
-}
-#quick [data-tab="dramas"] svg {
-  color: #902051;
-}
-@media (max-width: 390px) {
-  nav button {
-    font-size: 10px;
-    min-width: 0;
-    letter-spacing: -0.25px;
-  }
-}
-
-.waitingArt {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  text-align: center;
-  padding: 14px;
-  background: linear-gradient(150deg, #63324d, #251d31);
-  color: #fae0ea;
-  font-weight: 800;
-  overflow-wrap: anywhere;
-}
-#genres:not(:has(button)):not(:empty) {
-  font-size: 13px;
-  color: #bbc0cb;
-  margin-top: 12px;
-}
