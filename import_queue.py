@@ -30,6 +30,9 @@ ALTER TABLE gm_import_control
     ADD COLUMN IF NOT EXISTS notice_due timestamptz NOT NULL DEFAULT now();
 ALTER TABLE gm_import_control
     ALTER COLUMN request_gap SET DEFAULT 10;
+UPDATE gm_import_control
+SET next_request=next_request+(10-request_gap)*interval '1 second', request_gap=10
+WHERE id=1 AND request_gap<>10;
 INSERT INTO gm_import_control(id) VALUES (1) ON CONFLICT DO NOTHING;
 UPDATE gm_import_control SET notice_kind=CASE WHEN reason LIKE 'Manba cheklovi%' THEN 'source' ELSE 'telegram' END
 WHERE enabled AND wait_until>now() AND notice_kind='' AND
@@ -313,7 +316,6 @@ class ImportQueue:
                 """UPDATE gm_import_control SET
               notice_kind=CASE WHEN enabled THEN 'source' ELSE notice_kind END,
               notice_due=now(),
-              request_gap=CASE WHEN wait_until>now() THEN request_gap ELSE least(120,request_gap*2) END,
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
               reason='Manba cheklovi · kutish muddati tugagach davom etadi' WHERE id=1""",
                 (seconds,),
