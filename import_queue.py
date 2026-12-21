@@ -67,6 +67,7 @@ WITH media AS (
     WHERE kind='video' AND btrim(file_id)<>'' GROUP BY code
 ), coverage AS (
     SELECT f.code, f.title, m.present IS NULL AS empty, q.state, q.retry_at,
+        m.present[cardinality(m.present)] AS last_present,
         CASE WHEN m.present IS NOT NULL THEN ARRAY(
             SELECT part FROM generate_series(1,greatest(q.series_end,
               m.present[cardinality(m.present)],
@@ -136,6 +137,16 @@ class ImportQueue:
             scope,
         )
         added = cur.rowcount
+        # Recover series interrupted before tab tracking was available.
+        # Keep their deadlines and prioritize them when they become eligible.
+        cur.execute(
+            COVERAGE
+            + """
+            UPDATE gm_import_queue q SET series_end=greatest(c.last_present,c.missing[cardinality(c.missing)])
+            FROM coverage c WHERE c.code=q.code AND q.series_end=0
+            AND cardinality(c.missing)>0 AND (%s OR q.code=ANY(%s))""",
+            scope,
+        )
         # Manual uploads can fill pending jobs while the importer is offline.
         # Never take a running code away from the account collecting its qualities.
         cur.execute(
@@ -423,11 +434,21 @@ class ImportQueue:
                 cur.execute(
                     """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),slot=NULL,runner=NULL,
                           retry_at=CASE WHEN %s THEN now()+CASE
+                              WHEN series_end>1 AND attempts<=3 AND %s='review' AND EXISTS (
+                                  SELECT FROM gm_videos v WHERE v.code=gm_import_queue.code
+                                  AND v.kind='video' AND btrim(v.file_id)<>''
+                              ) THEN interval '10 minutes'
                               WHEN attempts<=1 THEN interval '1 hour'
                               WHEN attempts=2 THEN interval '6 hours'
                               ELSE interval '1 day' END END
                           WHERE code=%s""",
-                    (state, reason, state in ("timeout", "review") and not stop, code),
+                    (
+                        state,
+                        reason,
+                        state in ("timeout", "review") and not stop,
+                        state,
+                        code,
+                    ),
                 )
                 return state
             return None

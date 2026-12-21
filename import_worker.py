@@ -23,6 +23,7 @@ from telegram_api import Telegram
 from transfer_videos import (
     FilePreparing,
     NoSourceReply,
+    UnmatchedReply,
     forward_batch,
     matches_card,
     message_key,
@@ -164,8 +165,12 @@ class Importer:
     def complete(self, film, have):
         last = max(self.last, max((key.episode for key in have), default=0))
         expected = set(range(1, last + 1))
-        if expected - {key.episode for key in have}:
-            return "review", "Barcha qismlar ko‘rinmadi"
+        missing = expected - {key.episode for key in have}
+        if missing:
+            return (
+                "review",
+                f"{len(missing)} ta qism yetishmaydi · birinchisi {min(missing)}-qism",
+            )
         if not have:
             return "review", "Video kelmadi"
         return "done", ""
@@ -304,6 +309,7 @@ class Importer:
         completed = self.queue.completed(code) if have and quality is None else set()
         seen = set()
         visited = set()
+        mismatches = 0
         while True:
             parts = part_buttons(card, code, self.by_title, linked_id=linked_id)
             if not parts.keys() - seen:
@@ -326,9 +332,19 @@ class Importer:
                     continue
                 if ep in completed and any(key.episode == ep for key in have):
                     continue
-                self.fetch(card, parts[ep], film, ep, quality, have)
+                try:
+                    self.fetch(card, parts[ep], film, ep, quality, have)
+                except FilePreparing:
+                    # A known unavailable episode should not block later ones.
+                    continue
+                except UnmatchedReply:
+                    mismatches += 1
+                    if mismatches >= 3:
+                        raise
+                    continue
+                mismatches = 0
                 if not any(key.episode == ep for key in have):
-                    return "review", f"{ep}-qism tasdiqlanmadi"
+                    continue
                 if quality is None:
                     self.queue.mark_part(code, ep)
             # Jump directly over tabs whose episodes already exist in Neon.
@@ -501,6 +517,8 @@ def loop(importer, stopping=None, api=None):
             continue
         failures = 0
         recorded = queue.finish(code, state, reason)
+        if recorded == "review":
+            importer.history = None
         if recorded:
             print(code, recorded, flush=True)
 

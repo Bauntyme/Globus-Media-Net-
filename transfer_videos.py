@@ -105,6 +105,10 @@ class NoSourceReply(RuntimeError):
     pass
 
 
+class UnmatchedReply(RuntimeError):
+    """The source replied but did not provide the requested item."""
+
+
 class FilePreparing(RuntimeError):
     pass
 
@@ -147,7 +151,7 @@ def wait_for(client, source, after, accepts, *, edited=None):
         raise FilePreparing
     if not received:
         raise NoSourceReply
-    raise RuntimeError("Kutilgan javob kelmadi. Qayta so‘rov yuborilmadi.")
+    raise UnmatchedReply("Kutilgan javob kelmadi. Qayta so‘rov yuborilmadi.")
 
 
 def requested(client, source, code, films, existing, apply, limit=100, pace=None):
