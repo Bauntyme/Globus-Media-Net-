@@ -16,11 +16,14 @@ URL_CODE = re.compile(
     r"https?://(?:www\.)?uzmovi\.net/(?:[\w-]+/)*([0-9]+)-", re.IGNORECASE
 )
 PIXELS = re.compile(r"(?<!\d)([0-9]{2,5})\s*[pр](?![^\W_])", re.IGNORECASE)
-NAME = re.compile(r"(?im)^\W*nomi\s*:\s*([^\n#]+)")
+NAME = re.compile(r"(?im)^\W*(?:(?:kino|film|serial)\s+)?nomi\s*[:–—-]\s*([^\n#]+)")
 PART = re.compile(
-    r"(?<!\w)([0-9]+)\s*[-–—.]?\s*(?:qism|қисм|серия)\b"
-    r"|\b(?:qism(?:i)?|қисм|серия|ep(?:isode)?)\s*[:=#–—-]?\s*([0-9]+)\b",
+    r"(?<!\w)([0-9]+)\s*[-–—.]?\s*(?:qism|қисм|серия|bo[‘’'ʻ]?lim)\b"
+    r"|\b(?:qism(?:i)?|қисм|серия|ep(?:isode)?|s\d{1,2}e)\s*[:=#–—-]?\s*([0-9]+)\b",
     re.IGNORECASE,
+)
+DESCRIPTION = re.compile(
+    r"(?im)^\W*(?:tasnif|tavsif|izoh|qisqacha|(?:kino|film|serial) haqida|syujet|описание)\s*[:–—-]\s*"
 )
 
 
@@ -31,7 +34,7 @@ class VideoKey:
     quality: int
 
 
-def source_title(text):
+def caption_title(text):
     """Extract the title from a Premium caption, excluding its search suffix."""
     match = NAME.search(text)
     if not match:
@@ -45,7 +48,73 @@ def source_title(text):
         maxsplit=1,
         flags=re.IGNORECASE,
     )[0]
-    return normalize(name.strip(" -–—"))
+    return name.strip(" -–—")
+
+
+def source_title(text):
+    return normalize(caption_title(text))
+
+
+def fields(caption, filename=""):
+    """Keep synopsis, ad links and release years out of episode/code detection."""
+    text = "".join(ch for ch in caption if unicodedata.category(ch) != "Cf")
+    header, about = text, ""
+    if match := DESCRIPTION.search(text):
+        header = text[: match.start()]
+        about = text[match.end() :]
+        tail = []
+        lines = []
+        for line in about.splitlines():
+            if re.match(
+                r"^\W*(?:(?:kino\s*)?kod(?:i)?|код|sifat|qism)\s*[:=#№–—-]",
+                line,
+                re.IGNORECASE,
+            ):
+                tail.append(line)
+            elif not re.search(
+                r"https?://|t\.me/|@\w+|obuna bo|👉", line, re.IGNORECASE
+            ):
+                lines.append(line.strip())
+        header += "\n" + "\n".join(tail)
+        about = "\n".join(lines).strip()[:1600]
+    file_text = re.sub(r"[_.]+", " ", filename or "")
+    codes = CODE.findall(header) + URL_CODE.findall(header) + CODE.findall(file_text)
+    # Preserve the admin's "CODE Title | 720p | 4" format when forwarded.
+    legacy = re.fullmatch(
+        r"\s*([0-9]{1,12})\s+([^|\n]+)\|\s*([0-9]{3,4})[pP]?\s*(?:\|\s*(\d{1,5})(?:-qism)?)?\s*",
+        header.partition("\n")[0],
+    )
+    if legacy:
+        codes.append(legacy[1])
+        header = (
+            legacy[2].strip() + "\n" + legacy[3] + "p\n" + header.partition("\n")[2]
+        )
+        if legacy[4]:
+            header += "\n" + legacy[4] + "-qism"
+    codes += re.findall(r"(?m)^\s*#(\d{1,12})\s*$", header)
+    if re.fullmatch(r"\s*[0-9]{1,12}\s*", header):
+        codes.append(header.strip())
+    return header, about, {resolve_code(c) for c in codes}, file_text
+
+
+def episode_number(header, file_text=""):
+    # Do not parse "Kod: 9247\nQism: 12" as episode 9247.
+    lines = (header + "\n" + file_text).splitlines()
+    numbers = {int(a or b) for line in lines for a, b in PART.findall(line)}
+    if (
+        len(numbers) > 1
+        or any(not 1 <= n <= 99999 for n in numbers)
+        or any(
+            re.search(
+                r"\d+\s*[-–—]\s*\d+\s*[-–—]?\s*qism",
+                line,
+                re.IGNORECASE,
+            )
+            for line in lines
+        )
+    ):
+        raise ValueError("Izohdagi qism raqami noaniq.")
+    return next(iter(numbers), None)
 
 
 def video_quality(text, height, width=None, filename="", *, allow_original=False):
@@ -80,10 +149,7 @@ def video_quality(text, height, width=None, filename="", *, allow_original=False
 
 def parse_video(caption, height, lookup, *, width=None, filename="", by_title=None):
     """Return a known catalog key, None for manual captions, or a useful error."""
-    text = "".join(ch for ch in caption if unicodedata.category(ch) != "Cf")
-    text = re.split(r"(?i)\btasnif\s*:", text, maxsplit=1)[0]
-    # The bot displays its alias as "Kod: 3 · 6012".
-    codes = {resolve_code(c) for c in CODE.findall(text) + URL_CODE.findall(text)}
+    text, _, codes, file_text = fields(caption, filename)
     if by_title and (name := source_title(text)):
         match = by_title(name)
         if match:
@@ -95,20 +161,14 @@ def parse_video(caption, height, lookup, *, width=None, filename="", by_title=No
     if len(codes) != 1 or not valid_code(code := codes.pop()):
         raise ValueError("Izohdagi kino kodi noaniq.")
     quality = video_quality(text, height, width, filename, allow_original=True)
-    numbers = {a or b for a, b in PART.findall(text)}
-    if (
-        len(numbers) > 1
-        or any(len(n) > 5 or int(n) < 1 for n in numbers)
-        or re.search(r"\d+\s*[-–—]\s*\d+\s*[-–—]?\s*qism", text, re.IGNORECASE)
-    ):
-        raise ValueError("Izohdagi qism raqami noaniq.")
+    episode = episode_number(text, file_text)
     film = lookup(code)
     if not film:
         raise ValueError(f"{code} kodi katalogda topilmadi.")
-    if not numbers and (
+    if not episode and (
         film["episodes"]
         or film.get("parts")
         or re.search(r"\b(?:serial|qism|fasl)\b", text, re.IGNORECASE)
     ):
         raise ValueError(f"{code} uchun qism raqami kerak.")
-    return VideoKey(code, int(numbers.pop()) if numbers else 1, quality)
+    return VideoKey(code, episode or 1, quality)

@@ -44,6 +44,12 @@ CREATE TABLE IF NOT EXISTS gm_rank (
  position int PRIMARY KEY, code text REFERENCES gm_films(code) ON DELETE CASCADE,
  updated timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS gm_rank_code ON gm_rank(code);
+CREATE TABLE IF NOT EXISTS gm_upload_questions (
+  chat_id bigint NOT NULL, prompt_id bigint NOT NULL, video_id bigint NOT NULL,
+  draft jsonb NOT NULL, expires timestamptz NOT NULL DEFAULT now()+interval '24 hours',
+  PRIMARY KEY(chat_id,prompt_id), UNIQUE(chat_id,video_id)
+);
+CREATE INDEX IF NOT EXISTS gm_upload_expiry ON gm_upload_questions(expires);
 """
 GENRE_NAMES = {"india": "Hind kinolari", "horror": "Qo‘rqinchli", "comedy": "Komediya"}
 
@@ -276,6 +282,75 @@ class Store:
         if row["added"]:
             self.invalidate(code)
         return ("added" if row["added"] else "exists"), row["title"]
+
+    def fill_video_info(self, code, info):
+        """Fill only gaps. Existing catalog metadata takes precedence."""
+        with self.cursor() as cur:
+            cur.execute(
+                "SELECT info,source FROM gm_films WHERE code=%s FOR UPDATE", (code,)
+            )
+            row = cur.fetchone()
+            if not row:
+                return
+            merged = dict(row["info"])
+            for k, v in info.items():
+                if k == "facts":
+                    # Keep lazy enrichment available until the full page is loaded.
+                    field = (
+                        "caption_facts"
+                        if row["source"] and not merged.get("facts")
+                        else "facts"
+                    )
+                    merged[field] = {
+                        **v,
+                        **{x: y for x, y in merged.get(field, {}).items() if y},
+                    }
+                elif v and not merged.get(k):
+                    merged[k] = v
+            if merged != row["info"]:
+                cur.execute(
+                    "UPDATE gm_films SET info=%s WHERE code=%s", (Json(merged), code)
+                )
+            genres = {normalize(s) for s in merged.get("genres", [])}
+            facts = merged.get("facts") or merged.get("caption_facts", {})
+            categories = {
+                "horror": bool(genres & {"qorqinchli", "ujas", "horror"}),
+                "comedy": bool(genres & {"komediya", "comedy"}),
+                "india": "hindiston" in normalize(facts.get("Davlati", "")),
+            }
+            for genre, matched in categories.items():
+                if matched:
+                    cur.execute(
+                        "INSERT INTO gm_genres(genre,code) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                        (genre, code),
+                    )
+        self.invalidate(code)
+
+    def save_question(self, chat, prompt, video, draft):
+        with self.cursor() as cur:
+            cur.execute("DELETE FROM gm_upload_questions WHERE expires<=now()")
+            cur.execute(
+                """INSERT INTO gm_upload_questions(chat_id,prompt_id,video_id,draft)
+                VALUES (%s,%s,%s,%s) ON CONFLICT(chat_id,video_id) DO UPDATE
+                SET prompt_id=excluded.prompt_id,draft=excluded.draft,expires=excluded.expires""",
+                (chat, prompt, video, Json(draft)),
+            )
+
+    def take_question(self, chat, prompt):
+        with self.cursor() as cur:
+            cur.execute(
+                """DELETE FROM gm_upload_questions WHERE chat_id=%s AND prompt_id=%s
+                       AND expires>now() RETURNING video_id,draft""",
+                (chat, prompt),
+            )
+            return cur.fetchone()
+
+    def drop_question(self, chat, video):
+        with self.cursor() as cur:
+            cur.execute(
+                "DELETE FROM gm_upload_questions WHERE chat_id=%s AND video_id=%s",
+                (chat, video),
+            )
 
     def upload(self, code, title, part, quality, kind, file_id, poster="", about=""):
         if kind != "video" or not file_id:

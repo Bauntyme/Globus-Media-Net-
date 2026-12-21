@@ -235,7 +235,11 @@ function metadata(f) {
     f.genre || info.genres?.[0] || f.badges?.[0],
     f.parts
       ? f.parts + " qism"
-      : duration(f.duration || info.facts?.Davomiyligi),
+      : duration(
+          f.duration ||
+            info.facts?.Davomiyligi ||
+            info.caption_facts?.Davomiyligi,
+        ),
     f.age || info.age,
   ];
   return (
@@ -468,7 +472,7 @@ input.oninput = () => {
 };
 function about(f) {
   const i = f.info || {},
-    facts = { ...(i.facts || {}) };
+    facts = { ...i.caption_facts, ...i.facts };
   delete facts.Nomi;
   if (facts.Davomiyligi) facts.Davomiyligi = duration(facts.Davomiyligi);
   if (i.age) facts["Yosh chegarasi"] = i.age;

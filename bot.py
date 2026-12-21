@@ -6,28 +6,23 @@ from access import Staff, owner_id, ready
 from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
 from import_queue import ImportQueue, embedded
-from media_import import QUALITY, SOURCE, parse_video, video_quality
+from media_import import QUALITY, SOURCE, video_quality
 from telegram_api import button, poll
+from video_intake import PROMPTS, QUESTION, finish, inspect_video, intake, quality_name
 
 HOME = [button("🏠", "Bosh menyu", "home")]
-HELP_UPLOAD = """📥 Bir yoki bir nechta videoni izohi bilan forward qiling. Bot kod va sifatni o‘zi topadi. Serialda qism raqami ham kerak.
+HELP_UPLOAD = """📥 Videoni shu chatga yuboring yoki izohi bilan forward qiling.
 
-🎬 Ajrashaman 2026
-📺 720p
-🔢 Kod: 9219
+Bot izoh va fayl nomidan kod, sifat hamda qismni qidiradi. Izohdagi tavsifni ham saqlaydi. Kod bo‘lmasa, videoga bog‘langan savolga raqam bilan javob bering.
 
-📝 Qo‘lda biriktirish uchun video izohiga shunday yozing
+🎬 Toshqin dengiz
+🔢 Kod: 9247
+📺 12-qism · 720p
+📝 Tavsif: ...
 
-10001 Qish ertagi | 1080p | 1
-10001 Qish ertagi | 720p | 3
+Yangi kino uchun kod bilan birga nomini ham yozishingiz mumkin. Masalan, 10001 Qish ertagi.
 
-Tartib — kod va nom, sifat, qism. Oddiy filmda qismni yozish shart emas.
-Katalogdagi kinoga fayl biriktirish uchun nom o‘rniga - yozing.
-9262 - | 720p
-
-Izoh yo‘q bo‘lsa, videoga javob qilib /bind 3 4 yozing. Sifatni o‘zingiz ko‘rsatish uchun /bind 3 4 720p yozing.
-
-Yangi film uchun keyingi satrga posterning HTTPS havolasini, pastiga tavsifini yozishingiz mumkin."""
+Qo‘lda qo‘shish uchun izohga 10001 Qish ertagi | 720p | 1 yozing. Mavjud videoga javob qilib /bind 9247 12 720p yozish ham mumkin."""
 
 
 def app_button(code=""):
@@ -104,10 +99,6 @@ def parts(film):
     return sorted(
         set(map(int, film["episodes"])) | {ep for ep, _ in film["versions"]} or {1}
     )
-
-
-def quality_name(q):
-    return str(q) + "p" if q else "Asl sifat"
 
 
 def choose_quality(film, part, preferred=None):
@@ -212,39 +203,21 @@ def dispatch(db, update, admin, api):
         handle(db, {"chat": chat, "from": cb["from"]}, admin, api, cb.get("data", ""))
 
 
+def manual_caption(msg):
+    return bool(
+        not msg.get("forward_origin")
+        and re.match(r"^[0-9]{1,12}\s+[^\n|]+\|", msg.get("caption", "").strip())
+    )
+
+
 def upload(db, msg, kind):
     if kind != "video":
         return "MP4’ni Telegram galereyasidan video sifatida yuboring. Shunda uni chatda ko‘rish mumkin."
     if msg.get("has_protected_content"):
         return "Bu video himoyalangan."
-    video = msg["video"]
     caption = msg.get("caption", "").strip()
-    if (
-        msg.get("forward_origin")
-        or "|" not in caption.partition("\n")[0]
-        or not re.match(r"^[0-9]{1,12}\s+", caption)
-    ):
-        try:
-            key = parse_video(
-                caption,
-                video.get("height"),
-                db.get,
-                width=video.get("width"),
-                filename=video.get("file_name"),
-                by_title=db.code_for_title,
-            )
-        except ValueError as exc:
-            return f"⚠️ {exc} Videoga javob qilib /bind KOD QISM SIFAT yozing. Masalan, /bind 9219 1 720p"
-        if key:
-            status, name = db.attach_video(
-                key.code, key.episode, key.quality, video["file_id"]
-            )
-            if status == "missing":
-                return "Kino katalogdan topilmadi."
-            label = "✅ Qo‘shildi" if status == "added" else "📺 Avval qo‘shilgan"
-            return f"{label} · {key.code} · {name}\n{key.episode}-qism · {quality_name(key.quality)}"
-        if msg.get("forward_origin"):
-            return "🔎 Izohda kod topilmadi. Videoga javob qilib /bind 9219 yoki /bind 3 4 yozing."
+    if not manual_caption(msg):
+        return finish(db, inspect_video(msg), lambda field, reason: PROMPTS[field][0])
     lines = caption.splitlines()
     if not lines:
         return HELP_UPLOAD
@@ -312,6 +285,21 @@ def handle(db, msg, admin, api, action=""):
             text=body,
             reply_markup={"inline_keyboard": rows or [HOME]},
         )
+
+    def upload_result(body):
+        say(body, [panel_button(owner), HOME])
+
+    reply = msg.get("reply_to_message") or {}
+    if (
+        editor
+        and not action
+        and not msg.get("forward_origin")
+        and text
+        and (not cmd.startswith("/") or cmd == "/cancel")
+        and reply.get("message_id")
+        and reply.get("text", "").startswith(QUESTION + "\n")
+    ):
+        return intake(db, msg, api, upload_result)
 
     if cmd in ("/start", "/stop"):
         subscribe(db, chat, cmd == "/start")
@@ -414,7 +402,7 @@ def handle(db, msg, admin, api, action=""):
             return say("🔒 Bu bo‘lim faqat admin uchun.")
         if action == "bindhelp":
             return say(
-                "Videoni forward qiling. Kod topilmasa, o‘sha videoga javob qilib /bind 9247 12 406p yozing. Tartib — kod, qism va sifat.",
+                "Videoni forward qiling. Bot kodni so‘rasa, savolga raqam bilan javob bering. Qo‘lda biriktirish uchun videoga /bind 9247 12 406p deb javob yozing.",
                 [panel_button(owner), HOME],
             )
         if cmd == "/bind":
@@ -452,10 +440,18 @@ def handle(db, msg, admin, api, action=""):
                     return say(
                         f"Sifatni ham kiriting. Masalan, /bind {args[1]} {ep} 720p"
                     )
-            msg = {"video": video, "caption": f"{args[1]} - | {quality}p | {ep}"}
-            kind = "video"
+            result = upload(
+                db,
+                {"video": video, "caption": f"{args[1]} - | {quality}p | {ep}"},
+                "video",
+            )
+            if reply.get("message_id") and result.startswith("✅"):
+                db.drop_question(chat, reply["message_id"])
+            return upload_result(result)
+        if kind == "video" and not manual_caption(msg):
+            return intake(db, msg, api, upload_result)
         if kind:
-            return say(upload(db, msg, kind), [panel_button(owner), HOME])
+            return upload_result(upload(db, msg, kind))
         if action == "add":
             return say(HELP_UPLOAD, [panel_button(owner), HOME])
         if action == "delete" or cmd == "/delete":

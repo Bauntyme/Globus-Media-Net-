@@ -26,7 +26,9 @@ Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyala
 
 ## Videoni tanish
 
-Admin botga ruxsatli videoni izohi bilan forward qilishi mumkin. Kino kodi bo‘lmasa, bot `Nomi` qatorini katalogdan qidiradi. Bir xil nomdagi filmlarni adashtirmaslik uchun faqat yagona moslik qabul qilinadi. Serial uchun qism raqami kerak. Qo‘lda tanlash uchun videoga javob sifatida `/bind 9247 12 406p` yuboring.
+Owner yoki admin videoni Telegram’da video sifatida yuboradi yoki izohini saqlab forward qiladi. Bot kod, nom, qism va sifatni izohdan aniqlaydi. Fayl nomidagi `Kod_9247`, `S01E12` yoki `720p` kabi belgilarni ham tekshiradi. Katalogdagi tavsif saqlanadi. Yangi ma’lumot uchun izohda `Nomi`, `Janr`, `Yili` va `Tavsif` kabi qatorlardan foydalanish mumkin.
+
+Kod topilmasa, bot nomiga mos kodni taklif qiladi va savolga javob kutadi. Shu savolga `9247` yoki yangi film uchun `10001 Qish ertagi` deb javob bering. Oddiy kod qidiruvi avvalgidek ishlaydi. Har bir video uchun savol alohida saqlanadi. Javob berish uchun 24 soat bor. Bekor qilish uchun savolga `bekor` deb yozing. Qism kerak bo‘lsa yoki sifatlar noaniq bo‘lsa bot aniqlashtiradi. Qo‘lda tanlash uchun video xabariga javob sifatida `/bind 9247 12 406p` yuboring.
 
 Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×556 video 720p sinfiga kiradi. 720×406 uchun balandlik 406p bo‘ladi. Aniqlanmagan variant «Asl sifat» deb saqlanadi. Bir kod, qism va sifat uchun mavjud video almashtirilmaydi.
 

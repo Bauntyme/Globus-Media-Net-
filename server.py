@@ -52,16 +52,17 @@ def public(film, detail=False):
         for k in ("code", "title", "poster", "banner", "ready", "parts", "holiday")
     }
     info = film["info"]
+    facts = info.get("facts") or info.get("caption_facts", {})
     data.update(
         rank=film.get("rank"),
-        year=info.get("facts", {}).get("Yili", ""),
+        year=facts.get("Yili", ""),
         badges=info.get("badges", []),
     )
     if not detail:
         data.update(
             genre=(info.get("genres") or [""])[0],
             age=info.get("age", ""),
-            duration=info.get("facts", {}).get("Davomiyligi", ""),
+            duration=facts.get("Davomiyligi", ""),
             synopsis=info.get("about", "")[:250]
             if film.get("section") == "featured"
             else "",
