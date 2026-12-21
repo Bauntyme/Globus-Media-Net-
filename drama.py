@@ -205,6 +205,118 @@ def collect(client, source, target, queue, row):
     return ""
 
 
+def probe_once(db):
+    import asyncio
+
+    from telethon.sessions import StringSession
+    from telethon.sync import TelegramClient
+
+    from access import credentials, secondary
+
+    with db.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS gm_drama_probe(id serial PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
+        )
+    if db.read("SELECT 1 FROM gm_drama_probe LIMIT 1"):
+        return
+    account = secondary(db, db.staff) or db.staff
+    login = credentials(db, account, second=bool(secondary(db, db.staff)))
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    client = None
+    out = {"account": account.admin, "steps": []}
+
+    def dump(msg):
+        btns = []
+        for row in msg.buttons or []:
+            btns.append(
+                [
+                    {
+                        "text": b.text,
+                        "data": bool(b.data),
+                        "url": getattr(b.button, "url", None),
+                    }
+                    for b in row
+                ]
+            )
+        f = getattr(msg, "file", None)
+        return {
+            "id": msg.id,
+            "out": msg.out,
+            "photo": bool(msg.photo),
+            "video": bool(msg.video),
+            "doc": bool(msg.document),
+            "noforwards": bool(msg.noforwards),
+            "text": (msg.raw_text or "")[:800],
+            "buttons": btns,
+            "file_name": getattr(f, "name", None) if f else None,
+            "height": getattr(f, "height", None) if f else None,
+            "width": getattr(f, "width", None) if f else None,
+        }
+
+    try:
+        api_id, api_hash, session = login
+        client = TelegramClient(
+            StringSession(session),
+            api_id,
+            api_hash,
+            receive_updates=False,
+            flood_sleep_threshold=0,
+        )
+        client.connect()
+        source = client.get_entity(SOURCE)
+
+        def ask(cmd, pause=3.5):
+            sent = client.send_message(source, cmd)
+            time.sleep(pause)
+            msgs = list(
+                client.iter_messages(source, min_id=sent.id, limit=15, reverse=True)
+            )
+            return sent.id, msgs
+
+        for q in ("/start 234", "234", "1", "999999"):
+            sid, msgs = ask(q)
+            out["steps"].append({"q": q, "msgs": [dump(m) for m in msgs]})
+            if q in ("/start 234", "234"):
+                for m in msgs:
+                    btn = next(
+                        (
+                            b
+                            for row in (m.buttons or [])
+                            for b in row
+                            if b.data
+                            and not getattr(b.button, "requires_password", False)
+                        ),
+                        None,
+                    )
+                    if btn:
+                        res = btn.click()
+                        time.sleep(4)
+                        after = list(
+                            client.iter_messages(
+                                source, min_id=sid, limit=15, reverse=True
+                            )
+                        )
+                        out["steps"].append(
+                            {
+                                "click": btn.text,
+                                "cb": getattr(res, "message", None),
+                                "msgs": [dump(x) for x in after],
+                            }
+                        )
+                        break
+            time.sleep(2)
+    except Exception as exc:  # noqa: BLE001 - diagnostic probe captures failure type
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        if client and client.is_connected():
+            client.disconnect()
+        loop.close()
+        asyncio.set_event_loop(None)
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO gm_drama_probe(data) VALUES (%s)", (Json(out),))
+
+
 def run(client, source, target, queue):
     from telethon import errors
 
