@@ -17,7 +17,7 @@ Mavjud Render Web Service importni o‘zi ishga tushiradi. Alohida pullik xizmat
 
 Cheklov boshlanganda bot faqat ownerga «Avto yuklash cheklovda» xabarini yuboradi. Xizmat ishlayotganda qolgan vaqt Neon’dagi muddatga qarab har daqiqada shu xabarda yangilanadi. «Import holati» tugmasi orqali aniq qolgan vaqtni ko‘rish mumkin. Muddat tugasa yoki Telegram uni ko‘rsatmasa, xabarda tegishli holat chiqadi.
 
-Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Kod yuborish, qism, sahifa va sifat tugmalarini bosish orasidagi boshlang‘ich tanaffus 20 soniya. Manba cheklov bildirsa, import aytilgan muddatga qo‘shimcha 10 soniya kutadi. Muddat berilmagan cheklov uchun 55 daqiqa va 10 soniya ajratiladi. Har yangi cheklovdan keyin so‘rovlar oralig‘i ikki baravar oshadi, eng ko‘pi 120 soniya. Telegram belgilagan kutish muddati alohida hisobga olinadi. Kutish va tasdiqlangan qismlar Neon’da saqlanadi. Qayta ishga tushirish kutishni bekor qilmaydi. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
+Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import bir soat kutadi. Kod yuborish, qism, sahifa va sifat tugmalarini bosish orasidagi boshlang‘ich tanaffus 20 soniya. Manba cheklov bildirsa, import aytilgan muddatga qo‘shimcha 10 soniya kutadi. Muddat berilmagan cheklov uchun 55 daqiqa va 10 soniya ajratiladi. Har yangi cheklovdan keyin so‘rovlar oralig‘i ikki baravar oshadi, eng ko‘pi 120 soniya. Telegram belgilagan kutish muddati alohida hisobga olinadi. Kutish va tasdiqlangan qismlar Neon’da saqlanadi. Qayta ishga tushirish kutishni bekor qilmaydi. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
 
 ## Menyular
 
@@ -33,6 +33,8 @@ Owner yoki admin videoni Telegram’da video sifatida yuboradi yoki izohini saql
 Kod topilmasa, bot nomiga mos kodni taklif qiladi va savolga javob kutadi. Shu savolga `9247` yoki yangi film uchun `10001 Qish ertagi` deb javob bering. Oddiy kod qidiruvi avvalgidek ishlaydi. Har bir video uchun savol alohida saqlanadi. Javob berish uchun 24 soat bor. Bekor qilish uchun savolga `bekor` deb yozing. Qism kerak bo‘lsa yoki sifatlar noaniq bo‘lsa bot aniqlashtiradi. Qo‘lda tanlash uchun video xabariga javob sifatida `/bind 9247 12 406p` yuboring.
 
 Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×556 video 720p sinfiga kiradi. 720×406 uchun balandlik 406p bo‘ladi. Aniqlanmagan variant «Asl sifat» deb saqlanadi. Bir kod, qism va sifat uchun mavjud video almashtirilmaydi.
+
+Owner `/import gaps` orqali videosi yoki katalogda ko‘rsatilgan qismi yetishmayotgan kodlarni ko‘radi. Import boshlanganida va navbat oxirida Neon’dagi video ID’lari tekshiriladi. Video topilmagan kodlar navbatga qaytadi. Birinchi muvaffaqiyatsiz urinishdan keyin bir soat, ikkinchisidan keyin olti soat, keyingilarida bir kun kutiladi. Telegram uzatishni taqiqlasa, import to‘xtaydi va owner tekshiruvi kerak. Manbada yo‘q videoni admin qo‘lda biriktirishi mumkin.
 
 ## Mini App
 

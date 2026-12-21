@@ -61,8 +61,8 @@ def resolve_code(code):
 FIELDS = """f.code,title,poster,banner,holiday,info,source,
  greatest(jsonb_array_length(jsonb_path_query_array(episodes,'$.*')),
    (SELECT CASE WHEN max(v.episode)>1 THEN count(DISTINCT v.episode) ELSE 0 END
-     FROM gm_videos v WHERE v.code=f.code AND v.kind='video')) AS parts,
- EXISTS(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video') AS ready"""
+     FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'')) AS parts,
+ EXISTS(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'') AS ready"""
 
 
 def normalize(s):
@@ -162,12 +162,12 @@ class Store:
             "all": "true",
             "winter": "holiday",
             "series": "episodes<>'{}' OR EXISTS "
-            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND episode>1)",
+            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'' AND episode>1)",
             "movies": "episodes='{}' AND NOT EXISTS "
-            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND episode>1)",
+            "(SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'' AND episode>1)",
             "featured": "(banner<>'' OR poster<>'')",
-            "ready": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video')",
-            "random": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video')",
+            "ready": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'')",
+            "random": "EXISTS (SELECT FROM gm_videos v WHERE v.code=f.code AND v.kind='video' AND btrim(v.file_id)<>'')",
         }
         order = "(source='') DESC, (poster<>'') DESC, f.code::bigint DESC"
         if category == "all" and not query and not genre:
@@ -193,10 +193,10 @@ class Store:
         )
         return (
             f"""SELECT %s::text AS section, {rank} AS rank, {total} AS total,
-                   (SELECT max(quality) FROM gm_videos WHERE code=f.code AND kind='video' AND file_id<>'') AS best,
+                   (SELECT max(quality) FROM gm_videos WHERE code=f.code AND kind='video' AND btrim(file_id)<>'') AS best,
                    {FIELDS} FROM gm_films f {join} WHERE ({filters[category]})
                    AND EXISTS (SELECT FROM gm_videos available WHERE available.code=f.code
-                               AND available.kind='video' AND available.file_id<>'')
+                               AND available.kind='video' AND btrim(available.file_id)<>'')
                    AND (strpos(search,%s)>0 OR f.code=%s)
                    ORDER BY (f.code=%s) DESC,{order} LIMIT %s OFFSET %s""",
             (*values, normalize(query), query, query, limit, start),
@@ -231,7 +231,7 @@ class Store:
         rows = self.read(
             f"""SELECT {FIELDS},episodes, coalesce((SELECT jsonb_agg(
                   jsonb_build_array(episode,quality,kind,file_id) ORDER BY episode,quality DESC)
-                  FROM gm_videos WHERE code=f.code AND kind='video'),'[]') AS files
+                  FROM gm_videos WHERE code=f.code AND kind='video' AND btrim(file_id)<>''),'[]') AS files
                   FROM gm_films f WHERE code=%s""",
             (code,),
         )
@@ -258,7 +258,7 @@ class Store:
     def media(self, code, episode, quality):
         rows = self.read(
             """SELECT title,kind,file_id,v.quality FROM gm_films f JOIN gm_videos v USING(code)
-           WHERE f.code=%s AND episode=%s AND quality=%s AND kind='video'""",
+           WHERE f.code=%s AND episode=%s AND quality=%s AND kind='video' AND btrim(file_id)<>''""",
             (code, episode, quality),
         )
         return rows[0] if rows else None
@@ -274,7 +274,7 @@ class Store:
                      SELECT code,%s,%s,'video',%s FROM gm_films WHERE code=%s
                      ON CONFLICT (code,episode,quality) DO UPDATE
                      SET kind='video',file_id=excluded.file_id
-                     WHERE gm_videos.kind='document' RETURNING code
+                     WHERE gm_videos.kind='document' OR btrim(gm_videos.file_id)='' RETURNING code
                    )
                    SELECT title, EXISTS (SELECT FROM inserted) AS added
                    FROM gm_films WHERE code=%s""",
@@ -382,7 +382,7 @@ class Store:
                 """INSERT INTO gm_videos VALUES(%s,%s,%s,%s,%s)
                       ON CONFLICT (code,episode,quality) DO UPDATE
                       SET kind='video',file_id=excluded.file_id
-                      WHERE gm_videos.kind='document' RETURNING quality""",
+                      WHERE gm_videos.kind='document' OR btrim(gm_videos.file_id)='' RETURNING quality""",
                 (code, part, quality, kind, file_id),
             )
             if not cur.fetchone():
@@ -406,6 +406,6 @@ class Store:
 
     def counts(self):
         return self.read("""SELECT count(*) AS total, count(nullif(poster,'')) AS posters,
-            count(nullif(episodes,'{}')) AS series, (select count(distinct code) from gm_videos where kind='video') AS ready,
-            (select count(*) from gm_videos where kind='video') AS files
+            count(nullif(episodes,'{}')) AS series, (select count(distinct code) from gm_videos where kind='video' and btrim(file_id)<>'') AS ready,
+            (select count(*) from gm_videos where kind='video' and btrim(file_id)<>'') AS files
             FROM gm_films""")[0]

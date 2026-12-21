@@ -362,6 +362,37 @@ def handle(db, msg, admin, api, action=""):
                 "🔒 Avto yuklashni faqat owner boshqaradi. Oddiy admin uchun yopiq."
             )
         op = action.partition(":")[2] or text.partition(" ")[2] or "status"
+        if gap_page := re.fullmatch(r"gaps(?::([0-9]{1,5}))?", op):
+            page_no = int(gap_page[1] or 0)
+            rows = ImportQueue(db).gaps(page_no * 10)
+            lines = [
+                f"🔎 Bo‘sh kodlar va yetishmayotgan qismlar · {page_no + 1}-sahifa"
+            ]
+            for row in rows[:10]:
+                detail = (
+                    "Video yo‘q"
+                    if row["empty"]
+                    else "Qism yetishmaydi · "
+                    + ", ".join(map(str, row["missing"][:8]))
+                    + ("…" if len(row["missing"]) > 8 else "")
+                )
+                if row["retry_at"]:
+                    detail += " · qayta so‘raladi"
+                elif row["state"] == "review":
+                    detail += " · qo‘lda tekshiring"
+                lines.append(f"{row['code']} — {row['title'][:70]}\n{detail}")
+            if not rows:
+                lines.append("Bu sahifada bo‘sh kod qolmadi.")
+            nav = []
+            if page_no:
+                nav.append(button("👈", "Oldingi", f"import:gaps:{page_no - 1}"))
+            if len(rows) > 10:
+                nav.append(button("👉", "Keyingi", f"import:gaps:{page_no + 1}"))
+            return say(
+                "\n\n".join(lines),
+                ([nav] if nav else [])
+                + [[button("🔎", "Import holati", "import:status")]],
+            )
         if op not in {"status", "start", "stop", "retry"}:
             return say("/import yoki /import stop")
         missing = not staff.admin or (embedded() and not ready(db, staff))
@@ -377,6 +408,8 @@ def handle(db, msg, admin, api, action=""):
             f"📥 Import · {state}\n{SOURCE} → admin {staff.admin or '—'}\n"
             f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
             f"Yakunlandi — {stats['done']}\nTekshirish kerak — {stats['review']}\n"
+            f"Bo‘sh kodlar — {stats.get('empty', '—')}\nQismi yetishmaydi — {stats.get('partial', '—')}\n"
+            f"Qayta so‘raladi — {stats.get('scheduled', '—')}\n"
             f"Jami videolar — {stats['files']}\n"
             + f"So‘rovlar oralig‘i — {stats.get('request_gap', 20)} soniya\n"
             + (
@@ -393,6 +426,7 @@ def handle(db, msg, admin, api, action=""):
                     button("❗️", "To‘xtatish", "import:stop", "danger"),
                 ],
                 [button("🔎", "Holatni yangilash", "import:status")],
+                [button("🎬", "Bo‘sh kodlar va qismlar", "import:gaps")],
                 [button("📝", "Xatolarni navbatga qaytarish", "import:retry")],
                 panel_button(True),
                 HOME,

@@ -277,6 +277,9 @@ def loop(importer, api=None):
                 continue
         code = queue.claim()
         if not code:
+            if queue.idle:
+                time.sleep(queue.idle)
+                continue
             status = queue.control("status")
             if embedded and (not status["enabled"] or status["delay"]):
                 return
@@ -315,11 +318,15 @@ def loop(importer, api=None):
         except (OSError, RuntimeError, errors.RPCError) as exc:
             failures += 1
             reason = "Javob tasdiqlanmadi · " + type(exc).__name__
-            queue.finish(code, "timeout", reason, wait=30, stop=failures >= 3)
+            if failures >= 3:
+                reason = "Manbadan uch marta javob kelmadi · bir soat tanaffus"
+                importer.history = None
+            queue.finish(code, "timeout", reason, wait=3600 if failures >= 3 else 30)
             continue
         failures = 0
-        queue.finish(code, state, reason)
-        print(code, state, flush=True)
+        recorded = queue.finish(code, state, reason)
+        if recorded:
+            print(code, recorded, flush=True)
 
 
 def main():

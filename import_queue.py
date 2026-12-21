@@ -39,7 +39,31 @@ CREATE TABLE IF NOT EXISTS gm_import_queue (
     reason text NOT NULL DEFAULT '',
     updated timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE gm_import_queue ADD COLUMN IF NOT EXISTS completed_parts int[] NOT NULL DEFAULT '{}';
+ALTER TABLE gm_import_queue
+    ADD COLUMN IF NOT EXISTS completed_parts int[] NOT NULL DEFAULT '{}',
+    ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+CREATE INDEX IF NOT EXISTS gm_import_retry ON gm_import_queue(retry_at) WHERE retry_at IS NOT NULL;
+-- Recover unanswered codes from releases that did not schedule retries.
+UPDATE gm_import_queue SET retry_at=updated+interval '1 hour'
+WHERE state='timeout' AND retry_at IS NULL;
+"""
+
+
+# Use the same playable media rule as the customer catalog. A poster, a
+# document, or a queue flag cannot establish that a film is ready.
+COVERAGE = """
+WITH media AS (
+    SELECT code, array_agg(DISTINCT episode) AS present FROM gm_videos
+    WHERE kind='video' AND btrim(file_id)<>'' GROUP BY code
+), coverage AS (
+    SELECT f.code, f.title, m.present IS NULL AS empty, q.state, q.retry_at,
+        CASE WHEN m.present IS NOT NULL THEN ARRAY(
+            SELECT part::int FROM jsonb_object_keys(f.episodes) AS part
+            WHERE NOT (part::int=ANY(m.present)) ORDER BY part::int
+        ) ELSE '{}'::int[] END AS missing
+    FROM gm_films f LEFT JOIN media m USING(code) LEFT JOIN gm_import_queue q USING(code)
+    WHERE split_part(f.source,'/',3)='uzmovi.net'
+)
 """
 
 
@@ -52,6 +76,7 @@ class ImportQueue:
         self.db = db
         self.owner = uuid.uuid4().hex
         self.codes = []
+        self.idle = 0
 
     def failed(self):
         with self.db.cursor() as cur:
@@ -62,13 +87,39 @@ class ImportQueue:
     def seed(self, codes):
         self.codes = list(codes)
         with self.db.cursor() as cur:
-            cur.execute(
-                """INSERT INTO gm_import_queue(code)
-                SELECT code FROM gm_films WHERE split_part(source,'/',3)='uzmovi.net'
-                AND (%s OR code=ANY(%s)) ON CONFLICT DO NOTHING""",
-                (not codes, list(codes)),
-            )
-            return cur.rowcount
+            return self.reconcile(cur)
+
+    def reconcile(self, cur):
+        scope = (not self.codes, self.codes)
+        cur.execute(
+            """INSERT INTO gm_import_queue(code)
+            SELECT f.code FROM gm_films f WHERE split_part(f.source,'/',3)='uzmovi.net'
+            AND (%s OR f.code=ANY(%s)) AND NOT EXISTS
+            (SELECT FROM gm_import_queue q WHERE q.code=f.code) ON CONFLICT DO NOTHING""",
+            scope,
+        )
+        added = cur.rowcount
+        cur.execute(
+            COVERAGE
+            + """
+            UPDATE gm_import_queue q SET state='pending',reason='',retry_at=NULL
+            FROM coverage c WHERE c.code=q.code AND q.state='done'
+            AND (c.empty OR cardinality(c.missing)>0)
+            AND (%s OR q.code=ANY(%s))""",
+            scope,
+        )
+        return added + cur.rowcount
+
+    def gaps(self, offset=0, limit=11):
+        return self.db.read(
+            COVERAGE
+            + """
+            SELECT code, title, empty, missing, state, retry_at FROM coverage
+            WHERE empty OR cardinality(missing)>0
+            ORDER BY (state IN ('timeout','review')) DESC NULLS LAST,code::bigint,code
+            LIMIT %s OFFSET %s""",
+            (limit, offset),
+        )
 
     def control(self, action):
         with self.db.cursor() as cur:
@@ -78,20 +129,25 @@ class ImportQueue:
                     (action == "start",),
                 )
             elif action == "retry":
-                cur.execute("""UPDATE gm_import_queue SET state='pending', reason=''
+                cur.execute("""UPDATE gm_import_queue SET state='pending', reason='',retry_at=NULL
                     WHERE state IN ('review','timeout')""")
             cur.execute(
-                """SELECT enabled, reason, request_gap, greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
+                COVERAGE
+                + """SELECT enabled, reason, request_gap, greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
                     (SELECT count(*) FROM gm_import_queue WHERE state='pending') AS pending,
-                    (SELECT count(*) FROM gm_import_queue WHERE state='done') AS done,
-                    (SELECT count(*) FROM gm_import_queue WHERE state IN ('review','timeout')) AS review,
-                    (SELECT count(*) FROM gm_videos WHERE kind='video') AS files,
+                    (SELECT count(*) FROM coverage WHERE state='done' AND NOT empty AND cardinality(missing)=0) AS done,
+                    (SELECT count(*) FROM coverage WHERE empty) AS empty,
+                    (SELECT count(*) FROM coverage WHERE cardinality(missing)>0) AS partial,
+                    (SELECT count(*) FROM coverage WHERE retry_at IS NOT NULL) AS scheduled,
+                    (SELECT count(*) FROM gm_import_queue WHERE state IN ('review','timeout') AND retry_at IS NULL) AS review,
+                    (SELECT count(*) FROM gm_videos WHERE kind='video' AND btrim(file_id)<>'') AS files,
                     (SELECT code FROM gm_import_queue WHERE state='running' LIMIT 1) AS active
                     FROM gm_import_control WHERE id=1"""
             )
             return cur.fetchone()
 
     def claim(self):
+        self.idle = 0
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s, expires=now()+interval '3 minutes'
@@ -101,20 +157,46 @@ class ImportQueue:
             )
             if not cur.fetchone():
                 return None
+            scope = (not self.codes, self.codes)
             cur.execute(
-                """SELECT code FROM gm_import_queue WHERE state IN ('pending','running')
+                """SELECT code FROM gm_import_queue WHERE
+                         (state IN ('pending','running') OR
+                          (state IN ('review','timeout') AND retry_at<=now()))
                          AND (%s OR code=ANY(%s))
-                         ORDER BY (state='running') DESC, code::bigint LIMIT 1 FOR UPDATE""",
-                (not self.codes, self.codes),
+                         ORDER BY (state='running') DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
+                scope,
             )
             row = cur.fetchone()
             if not row:
+                # Check again for new titles and stale 'done' flags before ending.
+                added = self.reconcile(cur)
                 cur.execute(
-                    "UPDATE gm_import_control SET enabled=false,reason='Navbat tugadi',expires=now() WHERE id=1"
+                    """SELECT count(*) AS unresolved,
+                    ceil(extract(epoch FROM min(retry_at)-now())) AS delay
+                    FROM gm_import_queue WHERE state IN ('review','timeout')
+                    AND (%s OR code=ANY(%s))""",
+                    scope,
+                )
+                remaining = cur.fetchone()
+                if added or remaining["delay"] is not None:
+                    self.idle = 1 if added else max(1, min(60, int(remaining["delay"])))
+                    reason = (
+                        "Navbat yangilandi"
+                        if added
+                        else "Qayta urinish vaqti kutilmoqda"
+                    )
+                elif remaining["unresolved"]:
+                    reason = "Tekshirilishi kerak bo‘lgan kodlar qoldi"
+                else:
+                    reason = "Navbatdagi barcha kodlar tekshirildi"
+                cur.execute(
+                    """UPDATE gm_import_control SET enabled=%s,reason=%s,
+                    expires=now(),lease='' WHERE id=1""",
+                    (bool(self.idle), reason),
                 )
                 return None
             cur.execute(
-                """UPDATE gm_import_queue SET state='running',attempts=attempts+1,updated=now()
+                """UPDATE gm_import_queue SET state='running',retry_at=NULL,attempts=attempts+1,updated=now()
                           WHERE code=%s""",
                 (row["code"],),
             )
@@ -182,6 +264,15 @@ class ImportQueue:
 
     def finish(self, code, state, reason="", wait=0, stop=False, notice=""):
         with self.db.cursor() as cur:
+            if state == "done":
+                cur.execute(
+                    COVERAGE
+                    + """SELECT code FROM coverage WHERE code=%s
+                    AND NOT empty AND cardinality(missing)=0""",
+                    (code,),
+                )
+                if not cur.fetchone():
+                    state, reason = "review", "Video yoki qism bazada tasdiqlanmadi"
             cur.execute(
                 """UPDATE gm_import_control SET expires=now(),lease='',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
@@ -192,6 +283,13 @@ class ImportQueue:
             )
             if cur.fetchone():
                 cur.execute(
-                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now() WHERE code=%s""",
-                    (state, reason, code),
+                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),
+                          retry_at=CASE WHEN %s THEN now()+CASE
+                              WHEN attempts<=1 THEN interval '1 hour'
+                              WHEN attempts=2 THEN interval '6 hours'
+                              ELSE interval '1 day' END END
+                          WHERE code=%s""",
+                    (state, reason, state in ("timeout", "review") and not stop, code),
                 )
+                return state
+            return None
