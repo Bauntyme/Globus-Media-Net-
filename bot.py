@@ -378,7 +378,12 @@ def handle(db, msg, admin, api, action=""):
             f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
             f"Yakunlandi — {stats['done']}\nTekshirish kerak — {stats['review']}\n"
             f"Jami videolar — {stats['files']}\n"
-            + (f"Kutish — {stats['delay']} soniya\n" if stats["delay"] else "")
+            + f"So‘rovlar oralig‘i — {stats.get('request_gap', 20)} soniya\n"
+            + (
+                f"⏳ Kutish — {stats['delay'] // 60} daqiqa {stats['delay'] % 60} soniya\n"
+                if stats["delay"]
+                else ""
+            )
             + stats["reason"]
             + "\n\n"
             + note,

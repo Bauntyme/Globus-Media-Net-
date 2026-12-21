@@ -1,4 +1,4 @@
-// Instrumental variations on Leontovych's Shchedryk (Carol of the Bells).
+// Qish oqshomi — an original winter waltz for soft keys and bells.
 // All notes are synthesized locally. No recording or remote audio requests.
 (() => {
   "use strict";
@@ -15,19 +15,26 @@
     bar = 0,
     enabled = false,
     paused = false;
-  const beat = 60 / 138;
-  const bass = [40, 38, 36, 35, 40, 43, 36, 35];
-  const chords = [
-    [52, 55, 59],
-    [50, 54, 57],
-    [48, 52, 55],
-    [47, 51, 54],
-    [52, 55, 59],
-    [50, 55, 59],
-    [48, 52, 55],
-    [47, 51, 54],
+  const beat = 60 / 86;
+  // Bass, broken triad and melody. Each phrase lasts three beats.
+  const phrases = [
+    [38, [57, 62, 66], [69, 74, 76, 78]],
+    [35, [54, 59, 62], [76, 74, 71]],
+    [31, [55, 59, 62], [74, 71, 69, 67]],
+    [33, [52, 57, 61], [69, 73, 76]],
+    [38, [54, 57, 62], [78, 81, 78, 76]],
+    [42, [54, 57, 61], [73, 69]],
+    [43, [55, 59, 62], [71, 74, 79, 78]],
+    [33, [52, 57, 61], [76, 73]],
+    [35, [54, 59, 62], [74, 78, 81]],
+    [42, [54, 57, 61], [81, 76, 73]],
+    [43, [55, 59, 62], [79, 78, 74, 71]],
+    [38, [57, 62, 66], [69, 66]],
+    [40, [55, 59, 64], [67, 71, 74, 76]],
+    [33, [52, 57, 61], [73, 76, 81, 79]],
+    [38, [54, 57, 62], [78, 76, 74]],
+    [38, [54, 57, 62], [74]],
   ];
-  const descant = [83, 81, 79, 78, 76, 79, 81, 78];
   function note(midi, when, length, strength, pad = false) {
     const frequency = 440 * Math.pow(2, (midi - 69) / 12);
     const voice = context.createGain();
@@ -46,7 +53,7 @@
           [1, 1],
           [2, 0.23],
           [3.01, 0.08],
-          [5.39, 0.032],
+          [4.01, 0.021],
         ];
     for (const [ratio, volume] of tones) {
       const osc = context.createOscillator();
@@ -61,38 +68,20 @@
   function schedule() {
     if (next < context.currentTime) next = context.currentTime + 0.04;
     while (next < context.currentTime + 0.65) {
-      const i = bar % 8,
-        section = Math.floor(bar / 8);
-      const motif = [79, 78, 79, 76];
-      const offsets = [0, 1, 1.5, 2];
-      if (bar < 46)
-        motif.forEach((key, j) => {
-          note(
-            key - (section === 3 ? 12 : 0),
-            next + beat * offsets[j],
-            1.23,
-            [0.46, 0.27, 0.31, 0.4][j],
-          );
-        });
-      if (bar >= 4 && bar < 47) {
-        note(bass[i], next, 2.9, 0.52, true);
-        if (section >= 1)
-          chords[i].forEach((key, j) =>
-            note(key, next + j * 0.018, 2.45, 0.21, true),
-          );
-        if (section >= 2 && section <= 4) {
-          note(descant[i] + (section === 3 ? 0 : 12), next, 2.4, 0.14);
-          chords[i].forEach((key, j) =>
-            note(key + 12, next + j * beat, 1.6, 0.13),
-          );
-        }
-      }
-      if (bar === 46)
-        [40, 52, 59, 67, 76, 83].forEach((key, j) =>
-          note(key, next + j * 0.066, 2.42, 0.23),
-        );
+      const [bass, chord, melody] = phrases[bar % phrases.length];
+      const reprise = bar >= phrases.length;
+      note(bass, next, 3.6, 0.34, true);
+      chord.forEach((key, j) => {
+        note(key, next + j * beat, 2.15, 0.18);
+        if (reprise) note(key + 12, next + (j + 0.5) * beat, 1.6, 0.075);
+      });
+      const offsets = melody.length === 4 ? [0, 1, 1.5, 2] : [0, 1, 2];
+      melody.forEach((key, j) => {
+        note(key, next + beat * offsets[j], 2.2, j === 0 ? 0.34 : 0.25);
+        if (reprise && j === 0) note(key + 12, next + 0.045, 2.7, 0.054);
+      });
       next += 3 * beat;
-      bar = (bar + 1) % 48;
+      bar = (bar + 1) % (phrases.length * 2);
     }
   }
   async function sync() {

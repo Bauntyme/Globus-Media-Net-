@@ -54,6 +54,7 @@ def public(film, detail=False):
     info = film["info"]
     facts = info.get("facts") or info.get("caption_facts", {})
     data.update(
+        best=film.get("best"),
         rank=film.get("rank"),
         year=facts.get("Yili", ""),
         badges=info.get("badges", []),
@@ -156,9 +157,10 @@ def application(db, api, token, webhook_secret=None):
 
     async def home(req):
         result = await cached(("home", db.revision), db.home, 25)
-        return web.json_response(
-            {k: [public(f) for f in films] for k, films in result.items()}
-        )
+        data = {k: [public(f) for f in films] for k, films in result.items()}
+        ready = result["ready"]
+        data["total"] = ready[0].get("total", len(ready)) if ready else 0
+        return web.json_response(data)
 
     async def movie(req):
         code = req.match_info["code"]
@@ -327,9 +329,15 @@ async def supervise_import(db, wake=None):
             if wake:
                 wake.clear()
             state = await asyncio.to_thread(
-                db.read, "SELECT enabled FROM gm_import_control WHERE id=1"
+                db.read,
+                """SELECT enabled, ceil(extract(epoch FROM wait_until-now()))::bigint AS delay
+                           FROM gm_import_control WHERE id=1""",
             )
             if state and state[0]["enabled"]:
+                if state[0]["delay"] > 0:
+                    # Do not hold an admin connection open during long source waits.
+                    await asyncio.sleep(state[0]["delay"])
+                    continue
                 process = await asyncio.create_subprocess_exec(
                     sys.executable,
                     "-u",

@@ -15,7 +15,7 @@ Mavjud Render Web Service importni o‘zi ishga tushiradi. Alohida pullik xizmat
 5. `IMPORT_CODES=all` Neon’dagi UZMOVi kodlarini kichikdan kattaga navbatga qo‘yadi. Bir nechta kod bilan sinash uchun `IMPORT_CODES=9219,9165` kabi ro‘yxat bering. Navbat tayyor bo‘lgach botda owner sifatida `/import` ni ochib **Boshlash** tugmasini bosing. Shundan keyin noutbukni o‘chirish mumkin.
 6. `/import` navbatni ko‘rsatadi. `/import stop` yangi so‘rovlarni to‘xtatadi. `/import start` davom ettiradi. `/import retry` tekshirilmagan kodlarni qaytaradi.
 
-Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Telegram belgilagan kutish muddati saqlanadi. Muvaffaqiyatli kodlar orasida kamida 5 soniya tanaffus bor. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
+Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Kod yuborish, qism, sahifa va sifat tugmalarini bosish orasidagi boshlang‘ich tanaffus 20 soniya. Manba cheklov bildirsa, import aytilgan muddatga qo‘shimcha 10 soniya kutadi. Muddat berilmagan cheklov uchun 55 daqiqa va 10 soniya ajratiladi. Har yangi cheklovdan keyin so‘rovlar oralig‘i ikki baravar oshadi, eng ko‘pi 120 soniya. Telegram belgilagan kutish muddati alohida hisobga olinadi. Kutish va tasdiqlangan qismlar Neon’da saqlanadi. Qayta ishga tushirish kutishni bekor qilmaydi. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
 
 ## Menyular
 
@@ -34,7 +34,9 @@ Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×
 
 ## Mini App
 
-Nota tugmasi «Carol of the Bells» kuyining instrumental talqinini yoqadi. Brauzer ovozni Web Audio orqali yaratadi. Ilova fonga o‘tganda musiqa to‘xtaydi. Qor va musiqa sozlamalari qurilmada saqlanadi.
+Bosh sahifada videoli filmlar va seriallar birga chiqadi. Telefonda ikki ustun bor. Pastga tushganda navbatdagi 24 ta nom yuklanadi. «Kod ↓» tugmasi tartibni o‘zgartiradi.
+
+Nota tugmasi «Qish oqshomi» kuyini yoqadi. Brauzer ovozni Web Audio orqali yaratadi. Ilova fonga o‘tganda musiqa to‘xtaydi. Qor va musiqa sozlamalari qurilmada saqlanadi.
 
 ## Windows’da ishga tushirish
 

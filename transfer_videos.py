@@ -9,7 +9,9 @@ from getpass import getpass
 from itertools import batched
 
 from catalog import Store, resolve_code, valid_code
+from import_queue import ImportQueue, Paused
 from media_import import CODE, QUALITY, SOURCE, VideoKey, parse_video, source_title
+from source_limits import SourceCooldown, check_replies, click_checked
 
 
 def message_key(msg, lookup, by_title=None):
@@ -87,21 +89,34 @@ def options(card, code, *, require_photo=False, by_title=None):
     return result
 
 
-def wait_for(client, source, after, accepts):
+def wait_for(client, source, after, accepts, *, edited=None):
     for delay in (0.45, 1, 3, 7, 12):
         time.sleep(delay)
-        for message in client.iter_messages(source, min_id=after, limit=12):
+        replies = list(client.iter_messages(source, min_id=after, limit=24))
+        check_replies(replies)
+        for message in replies:
             if not message.out and not message.noforwards and accepts(message):
                 return message
+        if edited is not None and getattr(edited, "id", None):
+            changed = client.get_messages(source, ids=edited.id)
+            if changed and not changed.out and not changed.noforwards:
+                check_replies([changed])
+                if (
+                    changed.raw_text != edited.raw_text
+                    or changed.reply_markup != edited.reply_markup
+                ) and accepts(changed):
+                    return changed
     raise RuntimeError("Kutilgan javob kelmadi. Qayta so‘rov yuborilmadi.")
 
 
-def requested(client, source, code, films, existing, apply, limit=100):
+def requested(client, source, code, films, existing, apply, limit=100, pace=None):
     if not getattr(source, "bot", False) or (code and code not in films):
         raise ValueError("Katalogdagi kod va manba bot kerak.")
     cards = {}
     have = set(existing)
     for message in client.iter_messages(source, limit=limit):
+        if apply:
+            check_replies([message])
         if message.out or message.noforwards:
             continue
         if message.photo:
@@ -137,16 +152,18 @@ def requested(client, source, code, films, existing, apply, limit=100):
         if not apply:
             print("Chatda poster yo‘q. Kod faqat --apply bilan so‘raladi.")
             return
+        if pace:
+            pace()
         sent = client.send_message(source, code)
         cards[code] = wait_for(client, source, sent.id, lambda msg: options(msg, code))
     for number, card in cards.items():
         if not (films[number]["episodes"] or films[number]["parts"]):
             yield from missing_qualities(
-                client, source, card, number, films, have, apply
+                client, source, card, number, films, have, apply, pace
             )
 
 
-def missing_qualities(client, source, card, code, films, have, apply):
+def missing_qualities(client, source, card, code, films, have, apply, pace=None):
     for q, button in options(card, code).items():
         expected = VideoKey(code, 1, q)
         if expected in have:
@@ -163,8 +180,10 @@ def missing_qualities(client, source, card, code, films, have, apply):
             except ValueError:
                 return False
 
+        if pace:
+            pace()
         last_id = client.get_messages(source, limit=1)[0].id
-        button.click()
+        click_checked(button)
         yield wait_for(client, source, last_id, matches)
 
 
@@ -232,6 +251,7 @@ def transfer(client, source, target, db, args):
             existing,
             args.apply,
             args.limit,
+            lambda: ImportQueue(db).pace(manual=True),
         )
     else:
         messages = client.iter_messages(source, limit=args.limit)
@@ -313,7 +333,11 @@ def main():
             f"{args.source} → @{me['username']} · "
             + ("import" if args.apply else "tekshiruv")
         )
-        transfer(client, source, target, db, args)
+        try:
+            transfer(client, source, target, db, args)
+        except SourceCooldown as exc:
+            ImportQueue(db).cooldown(exc.seconds)
+            raise
     finally:
         if client.is_connected():
             try:
@@ -326,7 +350,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, RuntimeError) as error:
+    except (ValueError, RuntimeError, Paused) as error:
         raise SystemExit(str(error)) from None
     except Exception as error:  # noqa: BLE001 - never log requests containing keys
         raise SystemExit("Import to‘xtadi: " + type(error).__name__) from None

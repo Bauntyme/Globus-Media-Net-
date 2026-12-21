@@ -14,6 +14,7 @@ from access import credentials
 from catalog import Store, valid_code
 from import_queue import ImportQueue, Paused
 from media_import import PART, SOURCE, VideoKey
+from source_limits import SourceCooldown, check_replies, click_checked
 from telegram_api import Telegram
 from transfer_videos import forward_batch, matches_card, message_key, options, wait_for
 
@@ -24,19 +25,33 @@ def part_buttons(card, code, by_title=None):
     parts = {}
     for row in card.buttons or []:
         for button in row:
-            match = re.fullmatch(
-                r"\s*(?:📺|🎬|📥|▶️)?\s*([0-9]{1,5})\s*(?:[-–]?\s*qism)?\s*",
-                button.text,
-                re.IGNORECASE,
+            if not button.data or getattr(button.button, "requires_password", False):
+                continue
+            label = re.sub(r"[\ufe0f\u20e3]", "", button.text).strip(
+                " 📺🎬📥▶🔹🔸✅🔢⬇"
             )
-            if (
-                match
-                and int(match[1]) > 0
-                and button.data
-                and not getattr(button.button, "requires_password", False)
-            ):
-                parts.setdefault(int(match[1]), button)
+            match = PART.fullmatch(label)
+            number = (match[1] or match[2]) if match else label
+            if re.fullmatch(r"[0-9]{1,5}", number) and int(number):
+                parts.setdefault(int(number), button)
     return parts
+
+
+def next_page(card):
+    for row in card.buttons or []:
+        for button in row:
+            if (
+                button.data
+                and not getattr(button.button, "requires_password", False)
+                and re.fullmatch(
+                    r"\s*(?:➡️?|→|»|⏭️?)?\s*(?:keyingi(?: sahifa| qismlar)?|next|далее|следующая)?\s*(?:➡️?|→|»|⏭️?)?\s*",
+                    button.text,
+                    re.IGNORECASE,
+                )
+                and button.text.strip()
+            ):
+                return button
+    return None
 
 
 def video_key(msg, film, by_title=None):
@@ -71,7 +86,7 @@ class Importer:
             have.update(key for key, _ in batch)
         return bool(new)
 
-    def direct(self, first, after, film, have):
+    def direct(self, first, after, film, have, *, check_complete=True):
         # The source may deliver a whole series in one burst. Read only fresh
         # replies, and stop after consecutive quiet polls or a bounded window.
         messages = {first.id: first}
@@ -80,7 +95,11 @@ class Importer:
         for _ in range(25):
             time.sleep(0.85)
             before = len(messages)
-            for msg in self.client.iter_messages(self.source, min_id=cursor, limit=500):
+            replies = list(
+                self.client.iter_messages(self.source, min_id=cursor, limit=500)
+            )
+            check_replies(replies)
+            for msg in replies:
                 cursor = max(cursor, msg.id)
                 if video_key(msg, film, self.by_title):
                     messages[msg.id] = msg
@@ -90,7 +109,7 @@ class Importer:
         self.store(messages.values(), film, have)
         if quiet < 2:
             return "review", "Javoblar hali tugamagan"
-        return self.complete(film, have)
+        return self.complete(film, have) if check_complete else None
 
     @staticmethod
     def complete(film, have):
@@ -110,6 +129,7 @@ class Importer:
         # Snapshot once per session. Never rescan 100 messages for every film.
         if self.history is None:
             self.history = list(self.client.iter_messages(self.source, limit=100))
+        check_replies(self.history)
         self.store(self.history, film, have)
 
         def is_card(msg):
@@ -118,9 +138,20 @@ class Importer:
                 or part_buttons(msg, code, self.by_title)
             )
 
-        card = next((msg for msg in self.history if is_card(msg)), None)
+        # Prefer the first page over an episode's nested quality menu.
+        cards = [msg for msg in self.history if is_card(msg)]
+        menus = [m for m in cards if part_buttons(m, code, self.by_title)]
+        card = min(
+            menus, key=lambda m: min(part_buttons(m, code, self.by_title)), default=None
+        )
+        if not card:
+            card = next((m for m in cards if not PART.search(m.raw_text)), None)
         if card is None:
             self.queue.check()
+            self.queue.pace()
+            latest = self.client.get_messages(self.source, limit=1)
+            if isinstance(latest, list) and latest and hasattr(latest[0], "out"):
+                check_replies(latest)
             sent = self.client.send_message(self.source, code)
             card = wait_for(
                 self.client,
@@ -134,29 +165,84 @@ class Importer:
                 self.store([card], film, have)
         qualities = options(card, code, by_title=self.by_title)
         parts = part_buttons(card, code, self.by_title)
-        if parts and qualities:
-            return "review", "Qism va sifat birgalikda ko‘rsatilgan. Tekshirish kerak"
         if parts:
-            for ep, button in parts.items():
-                self.fetch(button, film, ep, None, have)
-        elif qualities and not film["episodes"]:
+            return self.series(card, film, have)
+        if qualities:
             for quality, button in qualities.items():
-                if VideoKey(code, 1, quality) not in have:
-                    self.fetch(button, film, 1, quality, have)
+                expected = set(map(int, film["episodes"]))
+                available = {k.episode for k in have if k.quality == quality}
+                if expected and expected <= available:
+                    continue
+                if not expected and not film.get("parts") and 1 in available:
+                    continue
+                issue = self.fetch_quality(card, button, film, quality, have)
+                if issue:
+                    return issue
         else:
             return "review", "Qism yoki sifat tugmalari aniqlanmadi"
         return self.complete(film, have)
 
-    def fetch(self, button, film, episode, quality, have):
+    def press(self, card, button, matches):
         self.queue.check()
-        latest = self.client.get_messages(self.source, limit=1)[0].id
-        button.click()
+        self.queue.pace()
+        latest = self.client.get_messages(self.source, limit=1)[0]
+        if hasattr(latest, "out"):
+            check_replies([latest])
+        click_checked(button)
+        return wait_for(self.client, self.source, latest.id, matches, edited=card)
 
+    def fetch_quality(self, card, button, film, quality, have):
+        # Some series expose the quality first, then the episode keyboard.
+        code = film["code"]
+
+        def matches(msg):
+            if part_buttons(msg, code, self.by_title):
+                return True
+            key = video_key(msg, film, self.by_title)
+            return key and key.quality == quality
+
+        response = self.press(card, button, matches)
+        if part_buttons(response, code, self.by_title):
+            return self.series(response, film, have, quality)
+        elif film["episodes"] or film.get("parts"):
+            return self.direct(
+                response, response.id - 1, film, have, check_complete=False
+            )
+        else:
+            self.store([response], film, have)
+
+    def series(self, card, film, have, quality=None):
+        code = film["code"]
+        completed = self.queue.completed(code) if have and quality is None else set()
+        seen = set()
+        while True:
+            parts = part_buttons(card, code, self.by_title)
+            if not parts.keys() - seen:
+                return "review", "Qismlar sahifasi takrorlandi"
+            for ep in sorted(parts.keys() - seen):
+                seen.add(ep)
+                if quality is not None and VideoKey(code, ep, quality) in have:
+                    continue
+                if ep in completed and any(key.episode == ep for key in have):
+                    continue
+                self.fetch(card, parts[ep], film, ep, quality, have)
+                if not any(key.episode == ep for key in have):
+                    return "review", f"{ep}-qism tasdiqlanmadi"
+                if quality is None:
+                    self.queue.mark_part(code, ep)
+            button = next_page(card)
+            if not button:
+                return self.complete(film, have) if quality is None else None
+            card = self.press(
+                card, button, lambda msg: bool(part_buttons(msg, code, self.by_title))
+            )
+
+    def fetch(self, card, button, film, episode, quality, have):
         def matches(msg):
             if (
                 quality is None
                 and options(msg, film["code"], by_title=self.by_title)
-                and {a or b for a, b in PART.findall(msg.raw_text)} == {str(episode)}
+                and {int(a or b) for a, b in PART.findall(msg.raw_text)} == {episode}
             ):
                 return True
             key = video_key(msg, film, self.by_title)
@@ -166,16 +252,16 @@ class Importer:
                 and (quality is None or key.quality == quality)
             )
 
-        video = wait_for(self.client, self.source, latest, matches)
+        video = self.press(card, button, matches)
         key = video_key(video, film, self.by_title)
-        if key and key not in have:
+        if key and key.episode == episode and key not in have:
             self.store([video], film, have)
         if quality is None:
             for q, option in options(
                 video, film["code"], by_title=self.by_title
             ).items():
                 if VideoKey(film["code"], episode, q) not in have:
-                    self.fetch(option, film, episode, q, have)
+                    self.fetch(video, option, film, episode, q, have)
 
 
 def loop(importer):
@@ -184,21 +270,27 @@ def loop(importer):
     while True:
         code = queue.claim()
         if not code:
-            if (
-                os.getenv("IMPORT_EMBEDDED") == "1"
-                and not queue.control("status")["enabled"]
+            status = queue.control("status")
+            if os.getenv("IMPORT_EMBEDDED") == "1" and (
+                not status["enabled"] or status["delay"] >= 60
             ):
                 return
-            time.sleep(20)
+            time.sleep(status["delay"] or 20)
             continue
         try:
             state, reason = importer.run_code(code)
         except Paused:
             queue.finish(code, "pending")
             continue
+        except SourceCooldown as exc:
+            queue.cooldown(exc.seconds)
+            queue.finish(code, "pending", "Manba cheklovi")
+            importer.history = None
+            failures = 0
+            continue
         except errors.FloodWaitError as exc:
             queue.finish(code, "pending", "Telegram kutish vaqti", wait=exc.seconds + 3)
-            time.sleep(exc.seconds + 3)
+            importer.history = None
             continue
         except (
             errors.ChatForwardsRestrictedError,
@@ -213,9 +305,8 @@ def loop(importer):
             queue.finish(code, "timeout", reason, wait=30, stop=failures >= 3)
             continue
         failures = 0
-        queue.finish(code, state, reason, wait=5)
+        queue.finish(code, state, reason)
         print(code, state, flush=True)
-        time.sleep(5)
 
 
 def main():

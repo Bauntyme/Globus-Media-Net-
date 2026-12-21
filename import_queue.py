@@ -1,6 +1,7 @@
 """Persistent state shared by the bot and its optional Render worker."""
 
 import os
+import time
 import uuid
 
 
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
     expires timestamptz NOT NULL DEFAULT now(),
     reason text NOT NULL DEFAULT ''
 );
+ALTER TABLE gm_import_control
+    ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 20;
 INSERT INTO gm_import_control(id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS gm_import_queue (
     code text PRIMARY KEY REFERENCES gm_films(code) ON DELETE CASCADE,
@@ -28,6 +32,7 @@ CREATE TABLE IF NOT EXISTS gm_import_queue (
     reason text NOT NULL DEFAULT '',
     updated timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE gm_import_queue ADD COLUMN IF NOT EXISTS completed_parts int[] NOT NULL DEFAULT '{}';
 """
 
 
@@ -62,14 +67,14 @@ class ImportQueue:
         with self.db.cursor() as cur:
             if action in ("start", "stop"):
                 cur.execute(
-                    """UPDATE gm_import_control SET enabled=%s, reason='' WHERE id=1""",
+                    """UPDATE gm_import_control SET enabled=%s, reason=CASE WHEN wait_until>now() THEN reason ELSE '' END WHERE id=1""",
                     (action == "start",),
                 )
             elif action == "retry":
                 cur.execute("""UPDATE gm_import_queue SET state='pending', reason=''
                     WHERE state IN ('review','timeout')""")
             cur.execute(
-                """SELECT enabled, reason, greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
+                """SELECT enabled, reason, request_gap, greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
                     (SELECT count(*) FROM gm_import_queue WHERE state='pending') AS pending,
                     (SELECT count(*) FROM gm_import_queue WHERE state='done') AS done,
                     (SELECT count(*) FROM gm_import_queue WHERE state IN ('review','timeout')) AS review,
@@ -118,12 +123,60 @@ class ImportQueue:
             if not cur.fetchone():
                 raise Paused
 
+    def pace(self, manual=False):
+        """Reserve one source action, shared across workers, restarts and CLI."""
+        while True:
+            with self.db.cursor() as cur:
+                cur.execute(
+                    """SELECT enabled, lease, wait_until>now() AS blocked,
+                    extract(epoch FROM next_request-now()) AS remaining
+                    FROM gm_import_control WHERE id=1 FOR UPDATE"""
+                )
+                row = cur.fetchone()
+                if row["blocked"] or (manual and row["enabled"]):
+                    raise Paused("Avto import yoki kutish muddati faol.")
+                if not manual and (not row["enabled"] or row["lease"] != self.owner):
+                    raise Paused("Import to‘xtagan")
+                remaining = float(row["remaining"])
+                if remaining <= 0:
+                    cur.execute("""UPDATE gm_import_control
+                        SET next_request=clock_timestamp()+request_gap*interval '1 second',
+                        expires=CASE WHEN lease='' THEN expires ELSE now()+interval '3 minutes' END
+                        WHERE id=1""")
+                    return
+            time.sleep(min(remaining, 30))
+
+    def cooldown(self, seconds):
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_control SET
+              request_gap=CASE WHEN wait_until>now() THEN request_gap ELSE least(120,request_gap*2) END,
+              wait_until=greatest(wait_until,now()+%s*interval '1 second'),
+              reason='Manba cheklovi · kutish muddati tugagach davom etadi' WHERE id=1""",
+                (seconds,),
+            )
+
+    def completed(self, code):
+        row = self.db.read(
+            "SELECT completed_parts FROM gm_import_queue WHERE code=%s", (code,)
+        )
+        return set(row[0]["completed_parts"])
+
+    def mark_part(self, code, episode):
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_queue SET completed_parts=array_append(completed_parts,%s)
+                WHERE code=%s AND NOT (%s=ANY(completed_parts)) AND state='running'
+                AND EXISTS(SELECT FROM gm_import_control WHERE id=1 AND lease=%s)""",
+                (episode, code, episode, self.owner),
+            )
+
     def finish(self, code, state, reason="", wait=0, stop=False):
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now(),lease='',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
-              enabled=enabled AND NOT %s,reason=%s WHERE id=1 AND lease=%s RETURNING id""",
+              enabled=enabled AND NOT %s,reason=CASE WHEN wait_until>now() THEN reason ELSE %s END WHERE id=1 AND lease=%s RETURNING id""",
                 (wait, stop, reason, self.owner),
             )
             if cur.fetchone():

@@ -26,6 +26,7 @@
     <script src="/music.js" defer></script>
   </head>
   <body>
+    <div id="snow" aria-hidden="true"></div>
     <header>
       <div class="wrap top">
         <button
@@ -68,7 +69,7 @@
         <button
           class="round"
           id="music"
-          title="Carol of the Bells"
+          title="Qish oqshomi · Globus Media"
           aria-label="Musiqani yoqish"
           aria-pressed="false"
         >
@@ -90,7 +91,6 @@
     <main id="main" class="wrap">
       <div id="home">
         <div class="stage">
-          <div id="snow" aria-hidden="true"></div>
           <div
             id="hero"
             class="hero shimmer"
@@ -98,7 +98,16 @@
           ></div>
         </div>
         <div id="quick" class="genreRow" aria-label="Katalog filtrlari"></div>
-        <div id="shelves"></div>
+        <section id="feed" aria-labelledby="feedTitle">
+          <div class="sectionHead">
+            <h2 id="feedTitle">Barcha filmlar <span id="count"></span></h2>
+            <button id="sort" aria-pressed="false">
+              <i data-icon="sort"></i><span>Kod ↓</span>
+            </button>
+          </div>
+          <div id="feedGrid" class="grid"></div>
+          <button class="more" hidden id="feedMore">Yana ko‘rsatish</button>
+        </section>
       </div>
       <section id="catalog" hidden>
         <div class="sectionHead"><h2 id="heading"></h2></div>

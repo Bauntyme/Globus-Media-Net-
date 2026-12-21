@@ -9,6 +9,7 @@ if (inTelegram) {
   tg.setBackgroundColor?.("#0c0d0f");
 }
 const paths = {
+  sort: "M4 6h16M4 12h11M4 18h6",
   music:
     "M9 18V5l12-3v14M9 9l12-3M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 16a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0",
   check: "M4 12l5 5 11-11",
@@ -93,6 +94,12 @@ function genreButtons(home = false) {
 }
 $("#quick").innerHTML =
   genreButtons(true) +
+  '<button data-tab="series">' +
+  icon("tv", false, 18) +
+  "Seriallar</button>" +
+  '<button data-tab="winter">' +
+  icon("snow", false, 18) +
+  "Yangi yil</button>" +
   '<button data-tab="popular">' +
   icon("chart", false, 18) +
   "Ko‘p ko‘rilganlar</button>";
@@ -131,6 +138,7 @@ try {
 } catch {}
 function weather() {
   $("#snow").hidden = !snowy;
+  $("#snowToggle").setAttribute("aria-pressed", String(snowy));
   $("#snowToggle").classList.toggle("off", !snowy);
   $("#snowToggle").setAttribute(
     "aria-label",
@@ -144,28 +152,21 @@ $("#snowToggle").onclick = () => {
     localStorage.setItem("globus:snow", snowy ? "on" : "off");
   } catch {}
 };
-$("#snow").innerHTML = Array.from(
-  { length: Math.min(45, Math.ceil(innerWidth / 17)) },
-  () => {
-    let s = 1 + Math.random() * 3;
-    return (
-      '<i style="width:' +
-      s +
-      "px;height:" +
-      s +
-      "px;left:" +
-      Math.random() * 100 +
-      "%;opacity:" +
-      (Math.random() * 0.54 + 0.14) +
-      ";animation-duration:" +
-      (9 + Math.random() * 17) +
-      "s;animation-delay:-" +
-      Math.random() * 26 +
-      's"></i>'
-    );
-  },
-).join("");
+function snowfall() {
+  const count = Math.min(82, Math.ceil(innerWidth / 16) + 12);
+  $("#snow").innerHTML = Array.from({ length: count }, (_, i) => {
+    const crystal = i % 6 === 0,
+      size = crystal ? 10 + Math.random() * 8 : 1 + Math.random() * 3;
+    const duration = crystal ? 15 + Math.random() * 9 : 9 + Math.random() * 13;
+    return `<i style="left:${((i + Math.random()) * 100) / count}%;--drift:${(Math.random() - 0.5) * 110}px;--size:${size}px;opacity:${0.22 + Math.random() * 0.5};animation-duration:${duration}s;animation-delay:-${Math.random() * duration}s">${crystal ? icon("snow", false, size) : ""}</i>`;
+  }).join("");
+}
+snowfall();
 weather();
+motion.addEventListener?.("change", (e) => {
+  snowy = !e.matches;
+  weather();
+});
 async function get(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(18000) });
   if (!res.ok) throw new Error(String(res.status));
@@ -194,13 +195,24 @@ document.addEventListener(
   },
   true,
 );
+document.addEventListener(
+  "load",
+  (e) => {
+    if (e.target.matches?.(".poster img.art")) e.target.classList.add("loaded");
+  },
+  true,
+);
 function card(f) {
-  const details = [f.year, f.parts ? f.parts + " qism" : f.genre]
+  const details = [
+    f.year,
+    f.parts ? f.parts + " qism" : f.genre || (f.holiday ? "Yangi yil" : "Kino"),
+  ]
     .filter(Boolean)
     .join(" · ");
   return `<button class="card" data-open="${esc(f.code)}">
      <span class="poster">${image(f.poster || f.banner)}
        ${f.rank ? '<span class="rank">TOP ' + esc(f.rank) + "</span>" : ""}
+       ${f.best ? '<span class="resolution">' + esc(f.best) + "p</span>" : ""}
        <span class="code">#${esc(f.code)}</span>
      </span>
      <span class="cardTitle">${esc(f.title)}</span>
@@ -307,67 +319,92 @@ function failure(node) {
   node.innerHTML =
     '<div class="empty">Yuklab bo‘lmadi. <button data-retry>Qayta urinish</button></div>';
 }
-function home() {
-  const landing = get("/api/home").catch(async () => {
-    const names = [
-      "featured",
-      ...Object.keys(sections).filter((k) => k !== "popular"),
-    ];
-    const lists = await Promise.all(names.map((name) => list(name)));
-    return Object.fromEntries(names.map((name, i) => [name, lists[i].items]));
+const feed = $("#feedGrid"),
+  moreFilms = $("#feedMore"),
+  sort = $("#sort");
+const ranks = new Map(),
+  displayed = new Set();
+let offset = 0,
+  order = "ready",
+  loading = false;
+function appendFilms(items, more) {
+  if (!offset) feed.replaceChildren();
+  offset += items.length;
+  const fresh = items.filter((f) => {
+    if (displayed.has(f.code)) return false;
+    displayed.add(f.code);
+    return true;
   });
-  landing
-    .then(({ featured: items }) => {
-      carousel = [...items]
-        .sort((a, b) => Number(!!b.banner) - Number(!!a.banner))
-        .slice(0, 6);
-      if (!items.length) hero.hidden = true;
-      else slide(0);
-    })
-    .catch(() => failure(hero));
-  for (const [k, [title]] of Object.entries(sections)) {
-    if (k === "ready") continue;
-    const section = document.createElement("section");
-    section.className = k;
-    section.innerHTML =
-      '<div class="sectionHead"><h2>' +
-      title +
-      '</h2><div class="railNav"><button data-scroll="-1" aria-label="Oldingi filmlar">' +
-      icon("prev", false, 15) +
-      '</button><button data-scroll="1" aria-label="Keyingi filmlar">' +
-      icon("next", false, 15) +
-      '</button><button class="see" data-tab="' +
-      k +
-      '">Barchasi' +
-      icon("next", false, 16) +
-      '</button></div></div><div class="strip">' +
-      '<div class="card"><span class="poster shimmer"></span></div>'.repeat(6) +
-      "</div>";
-    $("#shelves").append(section);
-    landing
-      .then((data) => {
-        const items = data[k] || [];
-        if (k === "popular" && items.length < 3) {
-          section.remove();
-          return;
-        }
-        const ranks = new Map(
-          (data.popular || []).map((f) => [f.code, f.rank]),
-        );
-        if (k === "movies" || k === "series") {
-          for (const film of items) film.rank = ranks.get(film.code);
-        }
-        if (items.length < 7) section.classList.add("short");
-        if (!items.length) {
-          section.remove();
-          return;
-        }
-        section.querySelector(".strip").innerHTML = items
-          .slice(0, 12)
-          .map(card)
-          .join("");
-      })
-      .catch(() => failure(section));
+  feed.insertAdjacentHTML(
+    "beforeend",
+    fresh.map((f) => card({ ...f, rank: ranks.get(f.code) })).join(""),
+  );
+  if (!offset) feed.innerHTML = empty("Hozircha video qo‘shilmagan.");
+  moreFilms.hidden = !more || !items.length;
+}
+async function feedPage(reset = false) {
+  if (loading) return;
+  loading = sort.disabled = true;
+  moreFilms.hidden = true;
+  const category = reset ? (order === "ready" ? "all" : "ready") : order;
+  try {
+    const data = await list(category, "", reset ? 0 : offset);
+    if (reset) {
+      order = category;
+      displayed.clear();
+      offset = 0;
+      sort.setAttribute("aria-pressed", String(order === "all"));
+      $("#sort span").textContent = order === "ready" ? "Kod ↓" : "Kod ↑";
+    }
+    appendFilms(data.items, data.more);
+    moreFilms.textContent = "Yana ko‘rsatish";
+  } catch {
+    if (reset) $("#sort span").textContent = "Qayta urinish";
+    else {
+      moreFilms.hidden = false;
+      moreFilms.textContent = "Qayta urinish";
+    }
+  } finally {
+    loading = sort.disabled = false;
+  }
+}
+moreFilms.onclick = () => feedPage();
+sort.onclick = () => feedPage(true);
+if ("IntersectionObserver" in window) {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries)
+        if (
+          isIntersecting &&
+          !target.hidden &&
+          !target.disabled &&
+          target.textContent !== "Qayta urinish"
+        )
+          target.click();
+    },
+    { rootMargin: "480px 0px" },
+  );
+  observer.observe(moreFilms);
+  observer.observe($("#more"));
+}
+async function home() {
+  sort.disabled = true;
+  feed.innerHTML =
+    '<div class="card"><span class="poster shimmer"></span></div>'.repeat(6);
+  try {
+    const data = await get("/api/home");
+    carousel = [...data.featured]
+      .sort((a, b) => Number(!!b.banner) - Number(!!a.banner))
+      .slice(0, 6);
+    if (!carousel.length) hero.hidden = true;
+    else slide(0);
+    for (const f of data.popular || []) ranks.set(f.code, f.rank);
+    $("#count").textContent = data.total ?? "";
+    appendFilms(data.ready, data.total > data.ready.length);
+    sort.disabled = false;
+  } catch {
+    hero.hidden = true;
+    failure(feed);
   }
 }
 function empty(text) {
@@ -685,6 +722,8 @@ function toggleSave(code) {
       poster: item.poster,
       ready: item.ready,
       parts: item.parts,
+      best:
+        item.best || Math.max(0, ...(item.versions || []).map(([, q]) => q)),
       year: item.year,
       genre: item.genre || item.info?.genres?.[0],
     };
@@ -709,12 +748,6 @@ document.addEventListener("click", (event) => {
     clearTimeout(typing);
     genre = d.genre;
     browse(tab === "home" ? "all" : tab, false, true);
-  } else if (d.scroll) {
-    const row = b.closest("section").querySelector(".strip");
-    row.scrollBy({
-      left: Number(d.scroll) * row.clientWidth * 0.82,
-      behavior: motion.matches ? "instant" : "smooth",
-    });
   } else if (d.filter) browse(d.filter, false, true);
   else if (d.open) detail(d.open);
   else if (d.save) toggleSave(d.save);

@@ -172,6 +172,8 @@ class Store:
         order = "(source='') DESC, (poster<>'') DESC, f.code::bigint DESC"
         if category == "all" and not query and not genre:
             order = "f.code::bigint ASC, f.code ASC"
+        elif category == "ready":
+            order = "f.code::bigint DESC, f.code DESC"
         elif category == "random":
             order = "random()"
         if category == "featured":
@@ -186,8 +188,13 @@ class Store:
         if genre:
             join += " JOIN gm_genres g ON g.code=f.code AND g.genre=%s"
             values.append(genre)
+        total = (
+            "count(*) OVER()" if category == "ready" and not start else "NULL::bigint"
+        )
         return (
-            f"""SELECT %s::text AS section, {rank} AS rank, {FIELDS} FROM gm_films f {join} WHERE ({filters[category]})
+            f"""SELECT %s::text AS section, {rank} AS rank, {total} AS total,
+                   (SELECT max(quality) FROM gm_videos WHERE code=f.code AND kind='video' AND file_id<>'') AS best,
+                   {FIELDS} FROM gm_films f {join} WHERE ({filters[category]})
                    AND EXISTS (SELECT FROM gm_videos available WHERE available.code=f.code
                                AND available.kind='video' AND available.file_id<>'')
                    AND (strpos(search,%s)>0 OR f.code=%s)
@@ -199,13 +206,10 @@ class Store:
         return self.read(*self._listing(category, query, start, limit, genre))
 
     def home(self):
-        result = {
-            k: []
-            for k in ("featured", "popular", "winter", "ready", "movies", "series")
-        }
+        result = {k: [] for k in ("featured", "popular", "ready")}
         statements, values = [], []
         for name in result:
-            sql, params = self._listing(name, limit=12)
+            sql, params = self._listing(name, limit=24 if name == "ready" else 12)
             statements.append("(" + sql + ")")
             values.extend(params)
         for row in self.read(" UNION ALL ".join(statements), values):
