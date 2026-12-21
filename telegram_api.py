@@ -117,6 +117,7 @@ def configure(api):
                 ("random", "🔮 Tasodifiy kino"),
                 ("help", "❓ Yordam"),
                 ("id", "🪪 Mening ID raqamim"),
+                ("stop", "Xabarlardan chiqish"),
             ]
         ],
     )

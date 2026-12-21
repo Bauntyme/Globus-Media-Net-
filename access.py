@@ -1,0 +1,120 @@
+"""Separate the bot owner from the Telegram account that forwards videos."""
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+
+from nacl.public import PrivateKey, PublicKey, SealedBox
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS gm_import_account (
+    owner_id bigint PRIMARY KEY,
+    admin_id bigint NOT NULL CHECK(admin_id>0 AND admin_id<>owner_id),
+    sealed bytea,
+    recipient text,
+    paired_at timestamptz
+);
+"""
+
+
+@dataclass(frozen=True)
+class Staff:
+    owner: int
+    admin: int | None = None
+
+
+def owner_id():
+    # ADMIN_ID was the owner setting in the first Render release.
+    return int(os.environ.get("OWNER_ID") or os.environ["ADMIN_ID"])
+
+
+def load_staff(db):
+    owner = owner_id()
+    rows = db.read("SELECT admin_id FROM gm_import_account WHERE owner_id=%s", (owner,))
+    admin = int(os.getenv("IMPORT_ADMIN_ID") or 0)
+    if not rows and owner > 0 and admin > 0 and admin != owner:
+        with db.cursor() as cur:
+            cur.execute(
+                "INSERT INTO gm_import_account(owner_id,admin_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                (owner, admin),
+            )
+        rows = db.read(
+            "SELECT admin_id FROM gm_import_account WHERE owner_id=%s", (owner,)
+        )
+    if rows:
+        registered = rows[0]["admin_id"]
+        if admin and admin != registered:
+            raise ValueError("Import admini Neon bilan mos kelmadi.")
+        admin = registered
+    if owner <= 0 or admin == owner or admin < 0:
+        raise ValueError("Owner va admin alohida hisoblar bo‘lishi kerak.")
+    return Staff(owner, admin or None)
+
+
+def recipient_key():
+    # Only Render has the webhook secret. Domain separation keeps the session
+    # encryption key distinct. Rotation requires a new Telegram pairing.
+    secret = os.getenv("IMPORT_KEY") or os.getenv("WEBHOOK_SECRET", "")
+    if len(secret) < 24:
+        return None
+    return PrivateKey(
+        hashlib.blake2b(
+            secret.encode(), digest_size=32, person=b"gm-import-v1"
+        ).digest()
+    )
+
+
+def public_key():
+    key = recipient_key()
+    return bytes(key.public_key).hex() if key else None
+
+
+def seal_credentials(public, staff, api_id, api_hash, session):
+    payload = json.dumps([staff.owner, staff.admin, api_id, api_hash, session]).encode()
+    return SealedBox(PublicKey(bytes.fromhex(public))).encrypt(payload)
+
+
+def ready(db, staff):
+    if not staff.admin:
+        return False
+    if all(
+        os.getenv(k, "").strip() for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
+    ):
+        return True
+    recipient = public_key()
+    return bool(
+        recipient
+        and db.read(
+            "SELECT 1 FROM gm_import_account WHERE owner_id=%s AND admin_id=%s AND recipient=%s AND sealed IS NOT NULL",
+            (staff.owner, staff.admin, recipient),
+        )
+    )
+
+
+def credentials(db, staff):
+    if not staff.admin:
+        raise ValueError("Import uchun alohida admin kerak.")
+    if all(
+        os.getenv(k, "").strip() for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
+    ):
+        return (
+            int(os.environ["TG_API_ID"]),
+            os.environ["TG_API_HASH"].strip(),
+            os.environ["TG_SESSION"].strip(),
+        )
+    key = recipient_key()
+    if not key:
+        raise ValueError("Import kaliti yo‘q.")
+    rows = db.read(
+        "SELECT sealed FROM gm_import_account WHERE owner_id=%s AND admin_id=%s AND recipient=%s AND sealed IS NOT NULL",
+        (staff.owner, staff.admin, public_key()),
+    )
+    if not rows:
+        raise ValueError("Telegram ulanishi kerak.")
+    owner, admin, api_id, api_hash, session = json.loads(
+        SealedBox(key).decrypt(bytes(rows[0]["sealed"]))
+    )
+    if (owner, admin) != (staff.owner, staff.admin):
+        raise ValueError("Admin mos emas.")
+    return int(api_id), api_hash, session

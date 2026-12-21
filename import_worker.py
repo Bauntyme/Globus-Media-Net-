@@ -10,6 +10,7 @@ from telethon import errors
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
+from access import credentials
 from catalog import Store, valid_code
 from import_queue import ImportQueue, Paused
 from media_import import PART, SOURCE, VideoKey
@@ -223,21 +224,18 @@ def main():
     codes = set() if scope == "all" else {x.strip() for x in scope.split(",")}
     if not all(valid_code(code) for code in codes):
         raise SystemExit("IMPORT_CODES noto‘g‘ri.")
-    session = os.environ["TG_SESSION"].strip()
-    if not session:
-        raise SystemExit("TG_SESSION kerak.")
+    db = Store()
+    api_id, api_hash, session = credentials(db, db.staff)
     client = TelegramClient(
         StringSession(session),
-        int(os.environ["TG_API_ID"]),
-        os.environ["TG_API_HASH"],
+        api_id,
+        api_hash,
         receive_updates=False,
         flood_sleep_threshold=0,
     )
     client.connect()
     try:
-        if not client.is_user_authorized() or client.get_me().id != int(
-            os.environ["ADMIN_ID"]
-        ):
+        if not client.is_user_authorized() or client.get_me().id != db.staff.admin:
             raise SystemExit("Admin sessiyasini tekshiring.")
         me = Telegram(os.environ["BOT_TOKEN"])("getMe")
         source = client.get_entity(SOURCE)
@@ -250,7 +248,6 @@ def main():
             or getattr(source, "noforwards", False)
         ):
             raise SystemExit("Telegram manbasi yoki botni tekshiring.")
-        db = Store()
         queue = ImportQueue(db)
         print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
         loop(Importer(client, source, target, db, queue))

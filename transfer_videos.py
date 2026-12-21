@@ -302,7 +302,8 @@ def main():
     )
     try:
         client.start(code_callback=lambda: getpass("Telegram tasdiqlash kodi: "))
-        if client.get_me().id != int(os.environ["ADMIN_ID"]):
+        db = Store()
+        if client.get_me().id != db.staff.admin:
             raise ValueError("Faqat bot admini import qila oladi.")
         target = client.get_entity("@" + me["username"])
         if not target.bot or target.id != me["id"]:
@@ -312,7 +313,7 @@ def main():
             f"{args.source} → @{me['username']} · "
             + ("import" if args.apply else "tekshiruv")
         )
-        transfer(client, source, target, Store(), args)
+        transfer(client, source, target, db, args)
     finally:
         if client.is_connected():
             try:

@@ -2,8 +2,10 @@ import os
 import re
 import urllib.error
 
+from access import Staff, owner_id, ready
+from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
-from import_queue import ImportQueue, embedded, missing_keys
+from import_queue import ImportQueue, embedded
 from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
 
@@ -45,7 +47,45 @@ def app_button(code=""):
     ]
 
 
-def menu(owner):
+def panel_button(owner):
+    return [
+        button(
+            "👑" if owner else "📝",
+            "Owner menyusi" if owner else "Admin menyusi",
+            "admin",
+        )
+    ]
+
+
+def panel(owner):
+    rows = [
+        [
+            button("🎬", "Kino qo‘shish", "add", "success"),
+            button("📝", "Biriktirish", "bindhelp"),
+        ],
+        [
+            button("📺", "Videolar", "ready:0"),
+            button("❗️", "Kino o‘chirish", "delete", "danger"),
+        ],
+    ]
+    if owner:
+        rows.extend(
+            [
+                [
+                    button("🔥", "Avto yuklash", "import:status", "success"),
+                    button("🏆", "Statistika", "stats"),
+                ],
+                [
+                    button("📝", "Xabar tarqatish", "cast:write"),
+                    button("🔎", "Xabar holati", "cast:status"),
+                ],
+                [button("🪪", "Admin va ulanish", "accounts")],
+            ]
+        )
+    return rows + [HOME]
+
+
+def menu(owner, editor=False):
     rows = app_button() + [
         [button("🔎", "Qidirish", "search"), button("🔥", "Katalog", "page:0")],
         [button("🏆", "Eng ko‘p ko‘rilganlar", "popular:0")],
@@ -55,8 +95,8 @@ def menu(owner):
         ],
         [button("❓", "Yordam", "help"), button("🪪", "Mening ID", "id")],
     ]
-    if owner:
-        rows.append([button("👑", "Admin paneli", "admin")])
+    if owner or editor:
+        rows.append(panel_button(owner))
     return rows
 
 
@@ -257,7 +297,11 @@ def handle(db, msg, admin, api, action=""):
     if msg["chat"]["type"] != "private":
         return
     chat = msg["chat"]["id"]
-    owner = msg.get("from", {}).get("id") == admin == chat
+    if msg.get("from", {}).get("id") != chat or msg.get("from", {}).get("is_bot"):
+        return
+    staff = admin if isinstance(admin, Staff) else Staff(admin)
+    owner = chat == staff.owner
+    editor = owner or chat == staff.admin
     text = msg.get("text", "").strip()
     cmd = text.partition(" ")[0].split("@")[0]
 
@@ -269,6 +313,41 @@ def handle(db, msg, admin, api, action=""):
             reply_markup={"inline_keyboard": rows or [HOME]},
         )
 
+    if cmd in ("/start", "/stop"):
+        subscribe(db, chat, cmd == "/start")
+        if cmd == "/stop":
+            return say(
+                "Xabarlar to‘xtatildi. Qayta obuna bo‘lish uchun /start yuboring."
+            )
+    if (
+        cmd in ("/broadcast", "/cancel", "/owner", "/stats")
+        or action.startswith("cast:")
+        or action in ("stats", "accounts")
+    ):
+        if not owner:
+            return say("🔒 Faqat owner uchun.")
+        if cmd == "/owner":
+            action = "admin"
+        if cmd == "/stats":
+            action = "stats"
+        if action == "accounts":
+            linked = "Ulangan" if ready(db, staff) else "QR orqali ulash kerak"
+            return say(
+                f"👑 Owner · {staff.owner}\n📝 Admin · {staff.admin or '—'}\n📥 Manba · {SOURCE}\nTelegram · {linked}\n\nUlash uchun kompyuterda ImportSetup.cmd faylini oching. Faqat admin hisobini ulang.",
+                [panel_button(True), HOME],
+            )
+        if action == "stats":
+            stats = db.counts()
+            return say(
+                f"🏆 Statistika\nObunachilar · {audience(db)}\nKatalog · {stats['total']}\nVideoli nomlar · {stats['ready']}\nVideolar · {stats['files']}",
+                [panel_button(True), HOME],
+            )
+    if (
+        owner
+        and not msg.get("forward_origin")
+        and announcement(db, chat, cmd, text, action, say)
+    ):
+        return
     deep = re.fullmatch(r"/start f([0-9]{1,12})_([0-9]{1,5})_(link|[0-9]{1,4})", text)
     if deep:
         action = "send:" + ":".join(deep.groups())
@@ -277,8 +356,8 @@ def handle(db, msg, admin, api, action=""):
             "🎬 Assalomu alaykum! Men Globus Media botiman.\n\n"
             "❄️ Qish oqshomi uchun kino tanlaymizmi? Mini App’da posterlarni varaqlang "
             "yoki menga kino kodi yoki nomini yozing.\n\n"
-            "📺 «Botdagi videolar» bo‘limidan kino tanlang. Uni shu chatda ko‘rishingiz mumkin.",
-            menu(owner),
+            "📺 «Botdagi videolar» bo‘limidan kino tanlang. Uni shu chatda ko‘rishingiz mumkin.\n\nXabarlardan chiqish — /stop.",
+            menu(owner, editor),
         )
     if cmd == "/id" or action == "id":
         return say(f"🪪 Telegram ID raqamingiz: {chat}")
@@ -291,23 +370,23 @@ def handle(db, msg, admin, api, action=""):
     kind = next((k for k in ("video", "document") if k in msg), None)
     if action.startswith("import:") or cmd == "/import":
         if not owner:
-            return say("🔒 Bu bo‘lim faqat admin uchun.")
+            return say(
+                "🔒 Avto yuklashni faqat owner boshqaradi. Oddiy admin uchun yopiq."
+            )
         op = action.partition(":")[2] or text.partition(" ")[2] or "status"
         if op not in {"status", "start", "stop", "retry"}:
             return say("/import yoki /import stop")
-        missing = missing_keys() if embedded() else []
+        missing = not staff.admin or (embedded() and not ready(db, staff))
         stats = ImportQueue(db).control("status" if missing and op == "start" else op)
+        if op == "start" and not missing and callable(db.wake_import):
+            db.wake_import()
         state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
         note = f"Import admin hisobidan {SOURCE} ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
         if missing:
             state = "Sozlanmagan"
-            note = (
-                "Render → Web Service → Environment bo‘limida yetishmayapti — "
-                + ", ".join(missing)
-                + ". Maxfiy qiymatlarni chatga yubormang."
-            )
+            note = "Admin Telegram’ini ulash uchun kompyuterda ImportSetup.cmd faylini oching. QR kodni admin telefonidan skanerlang. Parolni chatga yozmang."
         return say(
-            f"📥 Import · {state}\n"
+            f"📥 Import · {state}\n{SOURCE} → admin {staff.admin or '—'}\n"
             f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
             f"Yakunlandi — {stats['done']}\nTekshirish kerak — {stats['review']}\n"
             f"Jami videolar — {stats['files']}\n"
@@ -322,16 +401,22 @@ def handle(db, msg, admin, api, action=""):
                 ],
                 [button("🔎", "Holatni yangilash", "import:status")],
                 [button("📝", "Xatolarni navbatga qaytarish", "import:retry")],
+                panel_button(True),
                 HOME,
             ],
         )
     if (
         cmd in ("/admin", "/delete", "/bind")
-        or action in ("admin", "add", "delete")
+        or action in ("admin", "add", "delete", "bindhelp")
         or kind
     ):
-        if not owner:
+        if not editor:
             return say("🔒 Bu bo‘lim faqat admin uchun.")
+        if action == "bindhelp":
+            return say(
+                "Videoni forward qiling. Kod topilmasa, o‘sha videoga javob qilib /bind 9247 12 406p yozing. Tartib — kod, qism va sifat.",
+                [panel_button(owner), HOME],
+            )
         if cmd == "/bind":
             reply = msg.get("reply_to_message", {})
             args = text.split()
@@ -370,11 +455,9 @@ def handle(db, msg, admin, api, action=""):
             msg = {"video": video, "caption": f"{args[1]} - | {quality}p | {ep}"}
             kind = "video"
         if kind:
-            return say(
-                upload(db, msg, kind), [[button("👑", "Admin paneli", "admin")], HOME]
-            )
+            return say(upload(db, msg, kind), [panel_button(owner), HOME])
         if action == "add":
-            return say(HELP_UPLOAD)
+            return say(HELP_UPLOAD, [panel_button(owner), HOME])
         if action == "delete" or cmd == "/delete":
             code = text.partition(" ")[2]
             if not valid_code(code):
@@ -384,14 +467,10 @@ def handle(db, msg, admin, api, action=""):
             count = db.delete(resolve_code(code))
             return say(f"O‘chirilgan videolar soni: {count}")
         stats = db.counts()
+        title = "👑 Owner menyusi" if owner else "📝 Admin menyusi"
         return say(
-            f"👑 Admin paneli\nKatalog: {stats['total']}\nVideolar: {stats['files']}",
-            [
-                [button("📝", "Kino qo‘shish", "add", "success")],
-                [button("📺", "Avtomatik import", "import:status")],
-                [button("❗️", "Kino o‘chirish", "delete", "danger")],
-                HOME,
-            ],
+            f"{title}\n🎬 Katalog · {stats['total']}\n📺 Videolar · {stats['files']}",
+            panel(owner),
         )
     if action == "random" or cmd == "/random":
         rows = db.list("random", limit=1)
@@ -427,13 +506,13 @@ def handle(db, msg, admin, api, action=""):
         code = film["code"]
         episodes = available_parts(film)
         if not episodes:
-            if not owner:
+            if not editor:
                 return say(
                     "Bu kod uchun video hali mavjud emas.",
                     [[button("📺", "Botdagi videolar", "ready:0", "success")], HOME],
                 )
             note = f"🎬 {film['title']}\nVideo hali yuklanmagan."
-            if owner:
+            if editor:
                 note += f"\n\nVideoni izohi bilan forward qiling. Kod topilmasa, videoga javob qilib /bind {text} 1 yozing."
             return say(
                 note, [[button("📺", "Botdagi videolar", "ready:0", "success")], HOME]
@@ -530,7 +609,7 @@ def handle(db, msg, admin, api, action=""):
 
 
 def run(db, api):
-    admin = int(os.environ["ADMIN_ID"])
+    admin = db.staff or Staff(owner_id())
     poll(api, lambda update: dispatch(db, update, admin, api))
 
 

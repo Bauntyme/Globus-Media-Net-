@@ -1,45 +1,241 @@
-"""Interactive local sign-in. Do not run in a remote build or bot process."""
+"""Local one-time Telegram QR pairing. No plaintext session is written to disk."""
 
+import asyncio
+import logging
 import os
-import sys
-from getpass import getpass
-from pathlib import Path
+import re
+import tkinter as tk
+from tkinter import simpledialog
 
-from dotenv import load_dotenv
+import qrcode
+import requests
+from PIL import ImageTk
+from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
-from telethon.sync import TelegramClient
+
+from access import seal_credentials
+from catalog import Store
 
 
-def main():
-    if not sys.stdin.isatty() or os.getenv("RENDER"):
-        raise SystemExit("O‘z kompyuteringizdagi terminalda ishga tushiring.")
-    load_dotenv(Path(__file__).with_name(".env"), interpolate=False)
-    folder = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "GlobusMedia"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = folder / "tg-session.txt"
-    if path.exists():
-        raise SystemExit(f"Avvalgi sessiya fayli bor. Uni himoyalang. {path}")
-    admin = int(os.getenv("ADMIN_ID") or input("Admin ID: "))
-    api_id = int(os.getenv("TG_API_ID") or input("Telegram API ID: "))
-    api_hash = os.getenv("TG_API_HASH") or getpass("Telegram API hash: ")
-    client = TelegramClient(
-        StringSession(), api_id, api_hash, device_model="Globus Media Import"
+class PairError(Exception):
+    pass
+
+
+def service_key():
+    url = os.environ["PAIR_SERVICE_URL"].rstrip("/")
+    if not re.fullmatch(r"https://[a-z0-9.-]+", url):
+        raise PairError("Render xizmatining HTTPS manzilini tekshiring.")
+    response = requests.get(
+        url + "/api/pair-key", timeout=(8, 90), allow_redirects=False
     )
-    try:
-        client.start(code_callback=lambda: getpass("Telegram tasdiqlash kodi: "))
-        if client.get_me().id != admin:
-            client.log_out()
-            raise SystemExit("Hisob admin ID bilan mos kelmadi.")
-        with path.open("x", encoding="utf-8") as file:
-            path.chmod(0o600)
-            file.write(client.session.save())
-        print(f"Maxfiy TG_SESSION fayli — {path}")
-        print(
-            "Qiymatni faqat o‘zingiz boshqaradigan Render Web Service ichidagi TG_SESSION maydoniga kiriting."
+    if response.status_code != 200:
+        raise PairError(
+            "Render ulanishga tayyor emas. Deploy va WEBHOOK_SECRET ni tekshiring."
         )
-    finally:
-        client.disconnect()
+    key = response.json()["public_key"]
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise PairError("Render kaliti aniqlanmadi.")
+    return key
+
+
+def save(db, recipient, sealed):
+    with db.cursor() as cur:
+        cur.execute(
+            """UPDATE gm_import_account SET sealed=%s,recipient=%s,paired_at=now()
+                     WHERE owner_id=%s AND admin_id=%s AND sealed IS NULL
+                     AND NOT EXISTS(SELECT 1 FROM gm_import_control WHERE enabled)
+                     RETURNING owner_id""",
+            (sealed, recipient, db.staff.owner, db.staff.admin),
+        )
+        if not cur.fetchone():
+            raise PairError(
+                "Ulanish mavjud yoki import faol. Owner panelidan holatni tekshiring."
+            )
+
+
+class Pairing:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("Globus Media • Telegram admin")
+        self.root.configure(bg="#101116")
+        self.root.resizable(False, False)
+        self.running = True
+        self.root.protocol("WM_DELETE_WINDOW", self.stop)
+        self.label("Globus Media", 18, "#ffcf48")
+        admin = os.environ["IMPORT_ADMIN_ID"]
+        self.label(f"Telegram admin · {admin}", 12)
+        self.label(
+            "Telefonda shu akkauntni tanlang. Sozlamalar → Qurilmalar → Kompyuterni ulash orqali QR kodni skanerlang.",
+            10,
+        )
+        self.qr = tk.Label(self.root, bg="#101116", borderwidth=0)
+        self.qr.pack(pady=6)
+        self.status = self.label("Render bilan bog‘lanmoqda…", 11, "#ffcf48")
+        self.label(
+            "Tasdiqlash Globus Media’ga Telegram hisobingizga kirish imkonini beradi. Sessiya shifrlanib Neon’da saqlanadi. Uni Render’dagi bot ishlatadi. QR kodni hech kimga yubormang.",
+            10,
+            "#bac0ce",
+        )
+        self.close = tk.Button(
+            self.root,
+            text="Yopish",
+            font=("Segoe UI", 11),
+            command=self.stop,
+            bg="#ffcf48",
+            fg="#15161a",
+            relief="flat",
+            padx=22,
+            pady=4,
+        )
+        self.close.pack(pady=15)
+        self.root.update()
+        self.root.lift()
+
+    def label(self, txt, size, color="white"):
+        label = tk.Label(
+            self.root,
+            text=txt,
+            font=("Segoe UI", size),
+            fg=color,
+            bg="#101116",
+            wraplength=430,
+            justify="center",
+        )
+        label.pack(padx=20, pady=5)
+        return label
+
+    def stop(self):
+        self.running = False
+
+    def display(self, login):
+        qr = qrcode.QRCode(box_size=6, border=4)
+        qr.add_data(login.url)
+        self.picture = ImageTk.PhotoImage(qr.make_image().convert("RGB"))
+        self.qr.configure(image=self.picture)
+        self.status.configure(text="Telefondan tasdiqlang. QR avtomatik yangilanadi.")
+
+    async def authorize(self, client):
+        for _ in range(24):
+            login = await client.qr_login()
+            self.display(login)
+            try:
+                return await login.wait()
+            except TimeoutError:
+                continue
+            except errors.SessionPasswordNeededError:
+                self.qr.configure(image="")
+                for _ in range(3):
+                    password = simpledialog.askstring(
+                        "Telegram",
+                        "Ikki bosqichli himoya paroli",
+                        show="*",
+                        parent=self.root,
+                    )
+                    if not password:
+                        raise PairError("Ulanish bekor qilindi.")
+                    try:
+                        return await client.sign_in(password=password)
+                    except errors.PasswordHashInvalidError:
+                        self.status.configure(text="Parol mos kelmadi.")
+                    finally:
+                        del password
+                raise PairError("Ikki bosqichli himoya paroli mos kelmadi.")
+        raise PairError("Vaqt tugadi. ImportSetup.cmd ni qayta oching.")
+
+    async def pair(self):
+        recipient = await asyncio.to_thread(service_key)
+        db = await asyncio.to_thread(Store)
+        api_id = int(os.environ["TG_API_ID"])
+        api_hash = os.environ["TG_API_HASH"]
+        admin = int(os.environ["IMPORT_ADMIN_ID"])
+        if admin != db.staff.admin or admin == db.staff.owner:
+            raise PairError("Admin ID mos kelmadi.")
+        rows = await asyncio.to_thread(
+            db.read,
+            "SELECT sealed IS NOT NULL AS paired FROM gm_import_account WHERE owner_id=%s AND admin_id=%s",
+            (db.staff.owner, admin),
+        )
+        if not rows:
+            raise PairError("Avval Neon’da import adminini sozlang.")
+        if rows[0]["paired"]:
+            raise PairError(
+                "Sessiya allaqachon ulangan. Owner menyusida «Avto yuklash» bo‘limini oching."
+            )
+        self.status.configure(text="Telegram bilan bog‘lanmoqda…")
+        client = TelegramClient(
+            StringSession(),
+            api_id,
+            api_hash,
+            device_model="Globus Media Import",
+            connection_retries=2,
+            flood_sleep_threshold=0,
+        )
+        authorized = False
+        saved = False
+        try:
+            await client.connect()
+            me = await self.authorize(client)
+            authorized = True
+            self.qr.configure(image="")
+            if not me or me.id != admin or me.bot:
+                raise PairError(
+                    "Boshqa hisob tanlandi. Ulanish bekor qilindi. Admin bilan qayta oching."
+                )
+            self.status.configure(text="Admin tasdiqlandi. Sessiya shifrlanmoqda…")
+            sealed = seal_credentials(
+                recipient, db.staff, api_id, api_hash, client.session.save()
+            )
+            # Do not interrupt a committed pairing with a simultaneous window close.
+            self.root.protocol("WM_DELETE_WINDOW", lambda: None)
+            self.close.configure(state="disabled")
+            await asyncio.to_thread(save, db, recipient, sealed)
+            saved = True
+        finally:
+            self.root.protocol("WM_DELETE_WINDOW", self.stop)
+            self.close.configure(state="normal")
+            if authorized and not saved:
+                await client.log_out()
+            await client.disconnect()
+            db.pool.closeall()
+        return "Admin ulandi! Owner Telegram’da /owner → Avto yuklash → Boshlash tugmasini bossin."
+
+    async def run(self):
+        task = asyncio.create_task(self.pair())
+        try:
+            while self.running and not task.done():
+                self.root.update()
+                await asyncio.sleep(0.05)
+            if not self.running:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                return
+            try:
+                message = task.result()
+            except PairError as exc:
+                message = str(exc)
+            except errors.FloodWaitError as exc:
+                message = f"Telegram cheklovi. {exc.seconds} soniyadan so‘ng qayta urinib ko‘ring."
+            except Exception as exc:  # noqa: BLE001 - do not disclose login details
+                message = (
+                    "Ulanish amalga oshmadi. Internet va sozlamalarni tekshiring. "
+                    + type(exc).__name__
+                )
+            self.qr.configure(image="")
+            self.status.configure(text=message)
+            while self.running:
+                self.root.update()
+                await asyncio.sleep(0.12)
+        finally:
+            self.root.destroy()
 
 
 if __name__ == "__main__":
-    main()
+    logging.disable(logging.CRITICAL)
+    if os.getenv("RENDER"):
+        raise SystemExit("Ulash dasturini kompyuterda ishga tushiring.")
+    try:
+        asyncio.run(Pairing().run())
+    except Exception as error:  # noqa: BLE001 - do not disclose login details
+        raise SystemExit(
+            "Ulanish oynasini ochib bo‘lmadi. " + type(error).__name__
+        ) from None

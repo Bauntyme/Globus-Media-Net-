@@ -9,13 +9,20 @@ Mavjud Render Web Service importni o‘zi ishga tushiradi. Alohida pullik xizmat
 [Render Free](https://render.com/docs/free) 15 daqiqa kiruvchi trafik bo‘lmasa uyquga ketadi. Uyg‘onganida faol navbat Neon’dan davom etadi. Uzluksiz ishlash kafolatlanmaydi. Bepul tarifning oylik ishlash va trafik chegaralari bor.
 
 1. Avval Render’da GitHub reposidan `render.yaml` orqali **globus-media** veb xizmatini ishga tushiring. `BOT_TOKEN`, `ADMIN_ID` va `DATABASE_URL` ni Render Environment bo‘limiga kiriting. Mavjud katalogni ishlatish uchun o‘sha Neon bazasini ulang. Kompyuterda shu botning boshqa nusxasi ishlamasin. Render’dagi `/health` javobi va Telegram’da `/admin` menyusini tekshiring.
-2. Ishonchli Windows kompyuterida `ImportSetup.cmd` faylini oching. [Telegram API ilovangiz](https://my.telegram.org/apps) bergan ID va hash, telefon va tasdiqlash kodini faqat mahalliy terminalga kiriting. Admin sifatida imkon qadar alohida Telegram hisobidan foydalaning.
-3. Sessiya Windows’da `%LOCALAPPDATA%/GlobusMedia/tg-session.txt` ga yoziladi. **Bu sir Telegram hisobiga kirish imkonini beradi.** Uni chatga, GitHub’ga yoki logga yubormang. Hisobdan chiqish uchun Telegram sozlamalaridagi «Qurilmalar» bo‘limidan «Globus Media Import» sessiyasini tugating.
-4. Mavjud Web Service ichida Environment bo‘limiga `TG_API_ID`, `TG_API_HASH` va fayldagi qiymatni `TG_SESSION` sifatida kiriting. Saqlang va deploy tugashini kuting. Build Command — `pip install -r requirements.txt`, Start Command — `python -u server.py`. Faqat bitta nusxani ishlating. Alohida worker avvaldan mavjud bo‘lsa, veb xizmatida `IMPORT_MODE=external` qilib qo‘ying.
-5. `IMPORT_CODES=all` Neon’dagi UZMOVi kodlarini kichikdan kattaga navbatga qo‘yadi. Bir nechta kod bilan sinash uchun `IMPORT_CODES=9219,9165` kabi ro‘yxat bering. Navbat tayyor bo‘lgach botda admin sifatida `/import` ni ochib **Boshlash** tugmasini bosing. Shundan keyin noutbukni o‘chirish mumkin.
+2. `ADMIN_ID` birinchi versiyadagi owner hisobidir. `OWNER_ID` berilsa u ustun turadi. Mahalliy `.env` fayliga boshqa hisobning `IMPORT_ADMIN_ID` qiymatini, [Telegram API ilovasi](https://my.telegram.org/apps) bergan `TG_API_ID`, `TG_API_HASH` va o‘zingiz boshqaradigan Render Web Service HTTPS manzilini `PAIR_SERVICE_URL` sifatida yozing. Mahalliy va Render xizmatida bir xil owner hamda Neon bazasi bo‘lsin. Birinchi sozlashda admin ID Neon’da ro‘yxatdan o‘tadi. Render yangi adminni ishga tushganda o‘qiydi.
+3. Windows’da `ImportSetup.cmd` ni oching. Admin telefonida Telegram → Sozlamalar → Qurilmalar → Kompyuterni ulash orqali QR kodni skanerlang. Telegram parol so‘rasa, faqat mahalliy oynaga kiriting. Dastur hisob ID’sini tekshiradi. Mos kelmasa yangi sessiyani tugatadi. To‘g‘ri hisob ulanganda Render xizmatiga Telegram akkauntidan foydalanish huquqi beriladi.
+4. Telegram sessiyasi va API qiymatlari Render’ning ochiq kaliti bilan shifrlangan holda Neon’da saqlanadi. Dastur lokal sessiya fayli yaratmaydi. Render’da maxfiy `IMPORT_KEY` yoki kamida 24 belgili tasodifiy `WEBHOOK_SECRET` bo‘lishi kerak. Kalit yangilansa, qayta ulash talab qilinadi. Telegram → Qurilmalar menyusidan “Globus Media Import” sessiyasini istalgan payt tugatish mumkin. Qo‘lda sozlangan serverda `TG_SESSION`, `TG_API_HASH` va `TG_API_ID` uchalasi bo‘lsa, ular ustun turadi. Build Command — `pip install -r requirements.txt`, Start Command — `python -u server.py`.
+5. `IMPORT_CODES=all` Neon’dagi UZMOVi kodlarini kichikdan kattaga navbatga qo‘yadi. Bir nechta kod bilan sinash uchun `IMPORT_CODES=9219,9165` kabi ro‘yxat bering. Navbat tayyor bo‘lgach botda owner sifatida `/import` ni ochib **Boshlash** tugmasini bosing. Shundan keyin noutbukni o‘chirish mumkin.
 6. `/import` navbatni ko‘rsatadi. `/import stop` yangi so‘rovlarni to‘xtatadi. `/import start` davom ettiradi. `/import retry` tekshirilmagan kodlarni qaytaradi.
 
 Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Telegram belgilagan kutish muddati saqlanadi. Muvaffaqiyatli kodlar orasida kamida 5 soniya tanaffus bor. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
+
+## Menyular
+
+- Owner `/owner` orqali kinolar, statistika, admin ulanishi, import va tarqatishni boshqaradi.
+- Admin `/admin` orqali video yuboradi, biriktiradi va o‘chiradi. Bot avtoimport uchun faqat shu hisob sessiyasini qabul qiladi.
+- Owner “Xabar tarqatish”ni bosib matn yuboradi yoki `/broadcast matn` yozadi. Namuna tasdiqlangandagina xabar navbatga tushadi. `/cancel` keyingi yuborishlarni to‘xtatadi. Holatni owner menyusidan kuzatish mumkin.
+- Obunachilar ro‘yxati yangi versiyadan boshlab `/start` bilan shakllanadi. `/stop` xabarlardan chiqaradi. Xizmat qayta ishga tushsa, navbatdagi xabarlar davom etadi. Javobi noma’lum yuborishlar takrorlanmaydi.
 
 ## Videoni tanish
 

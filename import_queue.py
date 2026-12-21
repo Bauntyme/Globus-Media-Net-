@@ -11,14 +11,6 @@ def embedded():
     )
 
 
-def missing_keys():
-    return [
-        name
-        for name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
-        if not os.getenv(name, "").strip()
-    ]
-
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS gm_import_control (
     id integer PRIMARY KEY CHECK (id=1),
