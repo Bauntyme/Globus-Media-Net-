@@ -215,16 +215,17 @@ def probe_once(db):
 
     with db.cursor() as cur:
         cur.execute(
-            "CREATE TABLE IF NOT EXISTS gm_drama_probe(id serial PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
+            "CREATE TABLE IF NOT EXISTS gm_anime_probe(id serial PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
         )
-    if db.read("SELECT 1 FROM gm_drama_probe LIMIT 1"):
+    if db.read("SELECT 1 FROM gm_anime_probe LIMIT 1"):
         return
     account = secondary(db, db.staff) or db.staff
     login = credentials(db, account, second=bool(secondary(db, db.staff)))
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     client = None
-    out = {"account": account.admin, "steps": []}
+    target_bot = "@Animeuzbf2bot"
+    out = {"account": account.admin, "source": target_bot, "steps": []}
 
     def dump(msg):
         btns = []
@@ -264,20 +265,22 @@ def probe_once(db):
             flood_sleep_threshold=0,
         )
         client.connect()
-        source = client.get_entity(SOURCE)
+        source = client.get_entity(target_bot)
+        out["entity_noforwards"] = bool(getattr(source, "noforwards", False))
 
         def ask(cmd, pause=3.5):
             sent = client.send_message(source, cmd)
             time.sleep(pause)
             msgs = list(
-                client.iter_messages(source, min_id=sent.id, limit=15, reverse=True)
+                client.iter_messages(source, min_id=sent.id, limit=20, reverse=True)
             )
             return sent.id, msgs
 
-        for q in ("/start 234", "234", "1", "999999"):
+        clicked = False
+        for q in ("/start", "1", "2", "999999"):
             sid, msgs = ask(q)
             out["steps"].append({"q": q, "msgs": [dump(m) for m in msgs]})
-            if q in ("/start 234", "234"):
+            if not clicked and q in ("1", "2"):
                 for m in msgs:
                     btn = next(
                         (
@@ -290,11 +293,12 @@ def probe_once(db):
                         None,
                     )
                     if btn:
+                        clicked = True
                         res = btn.click()
                         time.sleep(4)
                         after = list(
                             client.iter_messages(
-                                source, min_id=sid, limit=15, reverse=True
+                                source, min_id=sid, limit=20, reverse=True
                             )
                         )
                         out["steps"].append(
@@ -314,7 +318,7 @@ def probe_once(db):
         loop.close()
         asyncio.set_event_loop(None)
     with db.cursor() as cur:
-        cur.execute("INSERT INTO gm_drama_probe(data) VALUES (%s)", (Json(out),))
+        cur.execute("INSERT INTO gm_anime_probe(data) VALUES (%s)", (Json(out),))
 
 
 def run(client, source, target, queue):
