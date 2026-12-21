@@ -236,6 +236,37 @@ class ImportQueue:
             if not cur.fetchone():
                 return None
             scope = (not self.codes, self.codes)
+            # A partly collected series keeps its slot even during a local retry.
+            # The other account remains free to work under the shared source limit.
+            cur.execute(
+                """SELECT q.code,
+                greatest(0,ceil(extract(epoch from q.retry_at-now())))::int AS delay
+                FROM gm_import_queue q
+                WHERE q.slot=%s AND q.series_end>1 AND q.state<>'done'
+                  AND (%s OR q.code=ANY(%s))
+                  AND EXISTS(SELECT FROM gm_videos v WHERE v.code=q.code
+                             AND v.kind='video' AND btrim(v.file_id)<>'')
+                ORDER BY (q.code=%s) DESC, q.updated DESC LIMIT 1 FOR UPDATE""",
+                (self.slot, *scope, PRIMARY_SERIES),
+            )
+            active = cur.fetchone()
+            if active:
+                if self.playable(cur, active["code"]):
+                    cur.execute(
+                        """UPDATE gm_import_queue SET state='done',runner=NULL,
+                        slot=NULL,retry_at=NULL,reason='',updated=now() WHERE code=%s""",
+                        (active["code"],),
+                    )
+                elif active["delay"]:
+                    self.idle = min(30, active["delay"])
+                    return None
+                else:
+                    cur.execute(
+                        """UPDATE gm_import_queue SET state='pending',retry_at=NULL
+                        WHERE code=%s AND state IN ('review','timeout')""",
+                        (active["code"],),
+                    )
+                    scope = (False, [active["code"]])
             # Lock a candidate before checking for videos added since seed().
             while True:
                 cur.execute(
@@ -472,10 +503,10 @@ class ImportQueue:
                     """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),
                           slot=CASE WHEN %s='done' THEN NULL ELSE slot END,runner=NULL,
                           retry_at=CASE WHEN %s THEN now()+CASE
-                              WHEN series_end>1 AND attempts<=3 AND %s='review' AND EXISTS (
+                              WHEN series_end>1 AND EXISTS (
                                   SELECT FROM gm_videos v WHERE v.code=gm_import_queue.code
                                   AND v.kind='video' AND btrim(v.file_id)<>''
-                              ) THEN interval '10 minutes'
+                              ) THEN CASE WHEN %s LIKE 'Qism menyusi eskirdi%%' THEN interval '2 minutes' ELSE interval '10 minutes' END
                               WHEN attempts<=1 THEN interval '1 hour'
                               WHEN attempts=2 THEN interval '6 hours'
                               ELSE interval '1 day' END END
@@ -485,7 +516,7 @@ class ImportQueue:
                         reason,
                         state,
                         state in ("timeout", "review") and not stop,
-                        state,
+                        reason,
                         code,
                     ),
                 )

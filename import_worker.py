@@ -175,7 +175,7 @@ class Importer:
             return "review", "Video kelmadi"
         return "done", ""
 
-    def run_code(self, code):
+    def run_code(self, code, *, fresh=False):
         self.db.invalidate(code)
         film = self.db.get(code)
         if not film or film["code"] != code:
@@ -202,7 +202,7 @@ class Importer:
             )
 
         # Prefer the first page over an episode's nested quality menu.
-        cards = [msg for msg in self.history if is_card(msg)]
+        cards = [] if fresh else [msg for msg in self.history if is_card(msg)]
         menus = [m for m in cards if part_buttons(m, code, self.by_title)]
         card = min(
             menus, key=lambda m: min(part_buttons(m, code, self.by_title)), default=None
@@ -277,6 +277,18 @@ class Importer:
         self.queue.pace(button=True)
         latest = self.client.get_messages(self.source, limit=24)
         check_replies(latest)
+        # The source can edit the keyboard immediately after delivering a video.
+        # Reuse the history read above to pick up rotated callback data.
+        menu_id = getattr(card, "id", None)
+        current = next((m for m in latest if menu_id and m.id == menu_id), None)
+        if current and getattr(current, "buttons", None):
+            old = part_buttons(card, code, self.by_title, linked_id=menu_id)
+            episode = next((n for n, b in old.items() if b is button), None)
+            if episode:
+                updated = part_buttons(current, code, self.by_title, linked_id=menu_id)
+                if episode not in updated:
+                    raise errors.DataInvalidError(request=None)
+                card, button = current, updated[episode]
         latest = latest[0]
         self.queue.check(code)
         click_checked(button)
@@ -303,6 +315,40 @@ class Importer:
             )
         else:
             self.store([response], film, have)
+
+    def refresh_episode(self, card, code, episode):
+        """Resolve a stale callback against the same Telegram menu, including page resets."""
+        menu_id = getattr(card, "id", None)
+        if not menu_id:
+            return None
+        self.queue.check(code)
+        current = self.client.get_messages(self.source, ids=menu_id)
+        if not current or current.id != menu_id:
+            return None
+        check_replies([current])
+
+        def entries(msg):
+            return part_buttons(msg, code, self.by_title, linked_id=menu_id)
+
+        buttons = entries(current)
+        if not buttons:
+            return None
+        if episode not in buttons:
+            tab = next(
+                (
+                    b
+                    for (lo, hi), b in range_buttons(current).items()
+                    if lo <= episode <= hi and b
+                ),
+                None,
+            )
+            if not tab:
+                return None
+            current = self.press(
+                code, current, tab, lambda msg: episode in entries(msg)
+            )
+            buttons = entries(current)
+        return current, buttons
 
     def series(self, card, film, have, quality=None, *, linked_id=None):
         code = film["code"]
@@ -333,7 +379,15 @@ class Importer:
                 if ep in completed and any(key.episode == ep for key in have):
                     continue
                 try:
-                    self.fetch(card, parts[ep], film, ep, quality, have)
+                    try:
+                        self.fetch(card, parts[ep], film, ep, quality, have)
+                    except errors.DataInvalidError:
+                        refreshed = self.refresh_episode(card, code, ep)
+                        if not refreshed:
+                            raise
+                        card, updated = refreshed
+                        parts.update(updated)
+                        self.fetch(card, updated[ep], film, ep, quality, have)
                 except FilePreparing:
                     # A known unavailable episode should not block later ones.
                     continue
@@ -347,6 +401,9 @@ class Importer:
                     continue
                 if quality is None:
                     self.queue.mark_part(code, ep)
+            # A refresh can change all callback data, including the next tab.
+            tabs = range_buttons(card)
+            button = next_page(card)
             # Jump directly over tabs whose episodes already exist in Neon.
             covered = (
                 self.existing_parts
@@ -469,7 +526,12 @@ def loop(importer, stopping=None, api=None):
                 monitor(importer, stopping, api, status)
             return
         try:
-            state, reason = importer.run_code(code)
+            try:
+                state, reason = importer.run_code(code)
+            except errors.DataInvalidError:
+                # One fresh menu request; never replay an invalid cached callback.
+                importer.history = None
+                state, reason = importer.run_code(code, fresh=True)
         except Paused:
             queue.finish(code, "pending")
             continue
@@ -478,6 +540,10 @@ def loop(importer, stopping=None, api=None):
             queue.finish(code, "pending", "Manba cheklovi")
             importer.history = None
             failures = 0
+            continue
+        except errors.DataInvalidError:
+            importer.history = None
+            queue.finish(code, "review", "Qism menyusi eskirdi · qayta tekshiriladi")
             continue
         except FilePreparing:
             queue.finish(code, "review", "Fayl tayyorlanmoqda")
