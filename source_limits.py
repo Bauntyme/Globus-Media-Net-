@@ -1,12 +1,14 @@
 """Recognise source bot warnings, including alerts returned by inline buttons."""
 
-import math
 import re
 import time
+import unicodedata
 from datetime import datetime
 
 WARNING = re.compile(
-    r"\blimit\b|rate[\s_-]*limit|too many (?:requests|attempts)|flood[_ ]?wait|retry after|"
+    r"лимит|ограничени|повторите попытку|слишком часто|антифлуд|доступ через|"
+    r"лимитга|кутинг|чеклов|cheklov|cheklang|qolgan vaqt|осталось|"
+    r"\blimit(?!less)\w*|rate[\s_-]*limit|too many (?:requests|attempts)|flood[_ ]?wait|retry after|"
     r"(?:so.?(?:rov|rash)|yuklash|kunlik|soatlik|download).{0,24}(?:limit|cheklov)|"
     r"(?:ko.?p|tez.tez|ortiqcha).{0,20}(?:so.?rov|yukla)|"
     r"limit\w* (?:tugadi|osh|toldi|to.ldi|yakun|exceeded)|"
@@ -17,20 +19,28 @@ WARNING = re.compile(
 )
 UNITS = re.compile(
     r"(?<!\d)(\d{1,6})\s*(kun|day|день|дня|дней|soat|hour|час|h\b|"
-    r"min|daq|мин|m\b|soniya|sek|sec|сек|s\b)",
+    r"min|daq|дақ|мин|m\b|soniya|сония|sek|sec|сек|s\b)",
     re.IGNORECASE,
 )
 CLOCK = re.compile(r"(?<![\d:])(?:(\d{1,3}):)?(\d{1,2}):([0-5]\d)(?![\d:])")
 
 
 class SourceCooldown(RuntimeError):
-    def __init__(self, seconds):
+    def __init__(self, seconds, estimated=False):
+        self.estimated = estimated
         self.seconds = seconds
         super().__init__(f"Manba cheklovi · {seconds} soniya kuting")
 
 
-def warning_seconds(text):
-    if not isinstance(text, str) or not WARNING.search(text):
+def warning_seconds(text, *, fallback=55 * 60):
+    if not isinstance(text, str):
+        return 0
+    text = "".join(
+        c
+        for c in unicodedata.normalize("NFKC", text)
+        if unicodedata.category(c) != "Cf"
+    )
+    if not WARNING.search(text):
         return 0
     # A film description can contain words like "kuting". Avoid treating a
     # poster or a normal loading notification as an hour-long restriction.
@@ -42,50 +52,64 @@ def warning_seconds(text):
             else 3600
             if unit.startswith(("soat", "h", "ч"))
             else 60
-            if unit.startswith(("m", "daq", "м"))
+            if unit.startswith(("m", "daq", "м", "дақ"))
             else 1
         )
         seconds += int(number) * factor
     for h, m, s in CLOCK.findall(text):
         seconds = max(seconds, int(h or 0) * 3600 + int(m) * 60 + int(s))
     if not seconds and not re.search(
-        r"limit|лимит|chekla|blok|flood|too many|слишком|ko.?p.{0,15}so.?rov",
+        r"limit|лимит|ограничени|chekl|чеклов|blok|flood|too many|слишком|ko.?p.{0,15}so.?rov",
         text,
         re.IGNORECASE,
     ):
         return 0
-    return (seconds or 55 * 60) + 10
+    return (seconds or fallback) + 10 if seconds or fallback else 0
 
 
 def check_replies(messages):
-    longest = 0
+    # Telegram returns newest first. An updated countdown replaces older estimates.
+    latest = None
     for msg in messages:
-        if (
-            msg.out
-            or msg.video
-            or (
-                getattr(msg, "photo", False)
-                and not re.search(
-                    r"rate[ _-]*limit|too many|cheklov",
-                    msg.raw_text or "",
-                    re.IGNORECASE,
-                )
-            )
-        ):
+        if getattr(msg, "out", False):
             continue
-        seconds = warning_seconds(msg.raw_text)
+        text = getattr(msg, "raw_text", "") or ""
+        if not isinstance(text, str):
+            continue
+        if getattr(msg, "video", False) or getattr(msg, "photo", False):
+            # Film lengths in poster captions are not countdowns.
+            lines = text.splitlines()
+            start = next(
+                (i for i, line in enumerate(lines) if WARNING.search(line)), None
+            )
+            if start is None:
+                continue
+            text = "\n".join(lines[start : start + 2])
+        seconds = warning_seconds(text)
         if not seconds:
             continue
         date = getattr(msg, "edit_date", None) or getattr(msg, "date", None)
-        if isinstance(date, datetime):
-            seconds -= max(0, math.floor(time.time() - date.timestamp()))
-        longest = max(longest, seconds)
-    if longest:
-        raise SourceCooldown(longest)
+        timestamp = date.timestamp() if isinstance(date, datetime) else time.time()
+        if latest is None or timestamp > latest[0]:
+            latest = (timestamp, seconds, not warning_seconds(text, fallback=0))
+    if latest:
+        timestamp, seconds, estimated = latest
+        remaining = seconds - max(0, round(time.time() - timestamp))
+        if remaining > 0:
+            raise SourceCooldown(remaining, estimated)
 
 
 def click_checked(button):
     answer = button.click()
-    seconds = warning_seconds(getattr(answer, "message", None))
+    body = getattr(answer, "message", None)
+    seconds = warning_seconds(body)
+    if (
+        not seconds
+        and isinstance(body, str)
+        and re.search(r"⚠|⏳|🚫|🕒", body)
+        and CLOCK.search(body)
+    ):
+        body = "Rate limit " + body
+        seconds = warning_seconds(body)
     if seconds:
-        raise SourceCooldown(seconds)
+        raise SourceCooldown(seconds, not warning_seconds(body, fallback=0))

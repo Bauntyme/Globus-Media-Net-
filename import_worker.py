@@ -20,7 +20,15 @@ from import_queue import ImportQueue, Paused
 from media_import import PART, SOURCE, VideoKey
 from source_limits import SourceCooldown, check_replies, click_checked
 from telegram_api import Telegram
-from transfer_videos import forward_batch, matches_card, message_key, options, wait_for
+from transfer_videos import (
+    FilePreparing,
+    NoSourceReply,
+    forward_batch,
+    matches_card,
+    message_key,
+    options,
+    wait_for,
+)
 
 
 def part_buttons(card, code, by_title=None):
@@ -48,7 +56,7 @@ def next_page(card):
                 button.data
                 and not getattr(button.button, "requires_password", False)
                 and re.fullmatch(
-                    r"\s*(?:➡️?|→|»|⏭️?)?\s*(?:keyingi(?: sahifa| qismlar)?|next|далее|следующая)?\s*(?:➡️?|→|»|⏭️?)?\s*",
+                    r"\s*(?:➡️?|→|»|⏭️?|▶️?|›|>)?\s*(?:keyingi(?: sahifa| qismlar)?|next|далее|впер[её]д|следующая(?: страница)?)?\s*(?:➡️?|→|»|⏭️?|▶️?|›|>)?\s*",
                     button.text,
                     re.IGNORECASE,
                 )
@@ -72,6 +80,7 @@ class Importer:
 
         self.by_title = lru_cache(maxsize=256)(db.code_for_title)
         self.history = None
+        self.last = 0
         self.existing_parts = set()
 
     def store(self, videos, film, have):
@@ -97,7 +106,7 @@ class Importer:
         messages = {first.id: first}
         quiet = 0
         cursor = after
-        for _ in range(25):
+        for _ in range(500):
             time.sleep(0.85)
             before = len(messages)
             replies = list(
@@ -109,6 +118,9 @@ class Importer:
                 if video_key(msg, film, self.by_title):
                     messages[msg.id] = msg
             quiet = quiet + 1 if len(messages) == before else 0
+            if len(messages) >= 10:
+                self.store(messages.values(), film, have)
+                messages.clear()
             if quiet >= 2:
                 break
         self.store(messages.values(), film, have)
@@ -116,9 +128,9 @@ class Importer:
             return "review", "Javoblar hali tugamagan"
         return self.complete(film, have) if check_complete else None
 
-    @staticmethod
-    def complete(film, have):
-        expected = set(map(int, film["episodes"]))
+    def complete(self, film, have):
+        last = max(self.last, max((key.episode for key in have), default=0))
+        expected = set(range(1, last + 1))
         if expected - {key.episode for key in have}:
             return "review", "Barcha qismlar ko‘rinmadi"
         if not have:
@@ -130,6 +142,11 @@ class Importer:
         film = self.db.get(code)
         if not film or film["code"] != code:
             return "review", "Katalog kodi mos kelmadi"
+        end = self.queue.series_end(code)
+        self.last = max(
+            end if isinstance(end, int) else 0,
+            max(map(int, film["episodes"]), default=0),
+        )
         have = {VideoKey(code, ep, q) for ep, q in film["versions"]}
         self.existing_parts = {key.episode for key in have}
         if self.complete(film, have)[0] == "done":
@@ -152,14 +169,20 @@ class Importer:
         card = min(
             menus, key=lambda m: min(part_buttons(m, code, self.by_title)), default=None
         )
-        if not card:
+        if card:
+            first_missing = next(
+                (i for i in range(1, self.last + 1) if i not in self.existing_parts), 1
+            )
+            if min(part_buttons(card, code, self.by_title)) > first_missing:
+                card = None
+        else:
             card = next((m for m in cards if not PART.search(m.raw_text)), None)
         if card is None:
             if self.complete(film, have)[0] == "done":
                 return "done", ""
             self.queue.check(code)
             self.queue.pace()
-            latest = self.client.get_messages(self.source, limit=1)
+            latest = self.client.get_messages(self.source, limit=24)
             if isinstance(latest, list) and latest and hasattr(latest[0], "out"):
                 check_replies(latest)
             # Another upload may have filled the gap during pacing.
@@ -205,9 +228,9 @@ class Importer:
     def press(self, code, card, button, matches):
         self.queue.check(code)
         self.queue.pace()
-        latest = self.client.get_messages(self.source, limit=1)[0]
-        if hasattr(latest, "out"):
-            check_replies([latest])
+        latest = self.client.get_messages(self.source, limit=24)
+        check_replies(latest)
+        latest = latest[0]
         self.queue.check(code)
         click_checked(button)
         return wait_for(self.client, self.source, latest.id, matches, edited=card)
@@ -240,9 +263,15 @@ class Importer:
             parts = part_buttons(card, code, self.by_title)
             if not parts.keys() - seen:
                 return "review", "Qismlar sahifasi takrorlandi"
+            button = next_page(card)
+            # A further page guarantees at least one more episode.
+            self.last = max(self.last, max(parts) + int(bool(button)))
+            self.queue.remember_page(code, self.last)
             for ep in sorted(parts.keys() - seen):
                 seen.add(ep)
-                if ep in self.existing_parts:
+                if ep in self.existing_parts or (
+                    quality is None and any(k.episode == ep for k in have)
+                ):
                     continue
                 if quality is not None and VideoKey(code, ep, quality) in have:
                     continue
@@ -253,14 +282,13 @@ class Importer:
                     return "review", f"{ep}-qism tasdiqlanmadi"
                 if quality is None:
                     self.queue.mark_part(code, ep)
-            button = next_page(card)
             if not button:
                 return self.complete(film, have) if quality is None else None
             card = self.press(
                 code,
                 card,
                 button,
-                lambda msg: bool(part_buttons(msg, code, self.by_title)),
+                lambda msg: bool(part_buttons(msg, code, self.by_title).keys() - seen),
             )
 
     def fetch(self, card, button, film, episode, quality, have):
@@ -290,7 +318,48 @@ class Importer:
                     self.fetch(video, option, film, episode, q, have)
 
 
-def loop(importer, stopping=None):
+WATCH = ("source", "silent", "estimate")
+
+
+def record_limit(queue, exc):
+    if exc.estimated:
+        queue.cooldown(exc.seconds, estimated=True)
+    else:
+        queue.cooldown(exc.seconds)
+
+
+def observe(importer):
+    # Read only. Callback alerts cannot be reopened from chat history.
+    try:
+        importer.history = list(
+            importer.client.iter_messages(importer.source, limit=100)
+        )
+        check_replies(importer.history)
+    except SourceCooldown as exc:
+        record_limit(importer.queue, exc)
+    except errors.FloodWaitError as exc:
+        importer.queue.cooldown(exc.seconds + 3, telegram=True)
+
+
+def monitor(importer, stopping, api, status):
+    while status and status["notice_kind"] in WATCH and not stopping.is_set():
+        try:
+            observe(importer)
+        except (OSError, errors.RPCError):
+            pass
+        state = import_state(importer.db, api)
+        if (
+            not state["enabled"]
+            or not state["delay"]
+            or state["notice_kind"] not in WATCH
+        ):
+            return
+        if stopping.wait(min(state["delay"], 60)):
+            return
+        status = importer.queue.watch_state()
+
+
+def loop(importer, stopping=None, api=None):
     queue = importer.queue
     failures = 0
     while not stopping or not stopping.is_set():
@@ -302,21 +371,29 @@ def loop(importer, stopping=None):
                 else:
                     time.sleep(queue.idle)
                 continue
-            status = queue.control("status")
-            if not status["enabled"] or status["delay"]:
-                return
-            time.sleep(3)
-            continue
+            status = queue.watch_state()
+            if status and stopping and api:
+                monitor(importer, stopping, api, status)
+            return
         try:
             state, reason = importer.run_code(code)
         except Paused:
             queue.finish(code, "pending")
             continue
         except SourceCooldown as exc:
-            queue.cooldown(exc.seconds)
+            record_limit(queue, exc)
             queue.finish(code, "pending", "Manba cheklovi")
             importer.history = None
             failures = 0
+            continue
+        except FilePreparing:
+            queue.finish(code, "review", "Fayl tayyorlanmoqda")
+            importer.history = None
+            continue
+        except NoSourceReply:
+            queue.cooldown(55 * 60, silent=True)
+            queue.finish(code, "pending", "Manba javob bermadi")
+            importer.history = None
             continue
         except errors.FloodWaitError as exc:
             queue.finish(
@@ -343,7 +420,7 @@ def loop(importer, stopping=None):
             if failures >= 3:
                 reason = "Manbadan uch marta javob kelmadi · bir soat tanaffus"
                 importer.history = None
-            queue.finish(code, "timeout", reason, wait=3600 if failures >= 3 else 30)
+            queue.finish(code, "timeout", reason, wait=3600 if failures >= 3 else 0)
             continue
         failures = 0
         recorded = queue.finish(code, state, reason)
@@ -351,7 +428,7 @@ def loop(importer, stopping=None):
             print(code, recorded, flush=True)
 
 
-def run_account(queue, account, login, me, stopping):
+def run_account(queue, account, login, me, stopping, api=None, ready=None):
     # Telethon sync clients must each own their thread's event loop.
     event_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(event_loop)
@@ -378,7 +455,15 @@ def run_account(queue, account, login, me, stopping):
             or getattr(source, "noforwards", False)
         ):
             raise RuntimeError("Telegram manbasi yoki botni tekshiring.")
-        loop(Importer(client, source, target, queue.db, queue), stopping)
+        importer = Importer(client, source, target, queue.db, queue)
+        observe(importer)
+        if ready:
+            ready.wait(timeout=60)
+        loop(importer, stopping, api)
+    except Exception:
+        if ready:
+            ready.abort()
+        raise
     finally:
         try:
             if client and client.is_connected():
@@ -396,9 +481,11 @@ def run_accounts(queue, api):
         accounts.append((queue.peer(), other, credentials(db, other, second=True)))
     me = api("getMe")
     stopping = threading.Event()
+    ready = threading.Barrier(len(accounts))
     with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
         jobs = [
-            pool.submit(run_account, *account, me, stopping) for account in accounts
+            pool.submit(run_account, *account, me, stopping, api, ready)
+            for account in accounts
         ]
         try:
             for job in as_completed(jobs):
@@ -418,11 +505,14 @@ def main():
     while True:
         if not embedded:
             state = import_state(db, api)
-            if not state["enabled"] or state["delay"] or state.get("tick"):
+            if not state["enabled"] or (
+                (state["delay"] or state.get("tick"))
+                and state["notice_kind"] not in WATCH
+            ):
                 time.sleep(state.get("tick") or state["delay"] or 20)
                 continue
         queue = ImportQueue(db)
-        if not queue.reserve():
+        if not queue.reserve(watch=True):
             time.sleep(5)
         else:
             try:

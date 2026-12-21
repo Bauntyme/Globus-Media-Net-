@@ -263,11 +263,47 @@ class Store:
         )
         return rows[0] if rows else None
 
+    @staticmethod
+    def duplicate_part(cur, code, part, file_id):
+        # Serialize manual and forwarded uploads for this title. A running
+        # import can still supply genuinely different qualities of a part.
+        cur.execute(
+            "SELECT title,episodes FROM gm_films WHERE code=%s FOR UPDATE", (code,)
+        )
+        film = cur.fetchone()
+        if not film:
+            return None
+        cur.execute(
+            """SELECT episode,file_id FROM gm_videos WHERE code=%s
+            AND kind='video' AND btrim(file_id)<>'' AND episode=%s""",
+            (code, part),
+        )
+        rows = cur.fetchall()
+        if not rows:
+            return None
+        if any(r["file_id"] == file_id for r in rows):
+            return film["title"]
+        if part == 1 and not film["episodes"]:
+            cur.execute(
+                "SELECT 1 FROM gm_videos WHERE code=%s AND episode>1 LIMIT 1", (code,)
+            )
+            if not cur.fetchone():
+                return None
+        cur.execute(
+            """SELECT 1 FROM gm_import_queue q JOIN gm_import_control c ON q.runner=c.lease
+            WHERE q.code=%s AND q.state='running' AND c.enabled AND c.expires>now()""",
+            (code,),
+        )
+        return None if cur.fetchone() else film["title"]
+
     def attach_video(self, code, part, quality, file_id):
         """Attach an existing Telegram video without modifying catalog metadata."""
         if not file_id:
             raise ValueError("Telegram video ID topilmadi")
         with self.cursor() as cur:
+            duplicate = self.duplicate_part(cur, code, part, file_id)
+            if duplicate:
+                return "exists", duplicate
             cur.execute(
                 """WITH inserted AS (
                      INSERT INTO gm_videos(code,episode,quality,kind,file_id)
@@ -378,6 +414,9 @@ class Store:
             film = cur.fetchone()
             if title != "-" and normalize(title) != film["search"]:
                 return "mismatch", film["title"]
+            duplicate = self.duplicate_part(cur, code, part, file_id)
+            if duplicate:
+                return "exists", duplicate
             cur.execute(
                 """INSERT INTO gm_videos VALUES(%s,%s,%s,%s,%s)
                       ON CONFLICT (code,episode,quality) DO UPDATE

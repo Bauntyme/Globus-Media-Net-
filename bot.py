@@ -8,7 +8,15 @@ from catalog import resolve_code, valid_code
 from import_queue import ImportQueue, embedded
 from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
-from video_intake import PROMPTS, QUESTION, finish, inspect_video, intake, quality_name
+from video_intake import (
+    PROMPTS,
+    QUESTION,
+    duplicate_text,
+    finish,
+    inspect_video,
+    intake,
+    quality_name,
+)
 
 HOME = [button("🏠", "Bosh menyu", "home")]
 HELP_UPLOAD = """📥 Videoni shu chatga yuboring yoki izohi bilan forward qiling.
@@ -262,7 +270,7 @@ def upload(db, msg, kind):
     if state == "mismatch":
         return f"Bu kod band — {name}. Boshqa kod yoki to‘g‘ri nom yozing."
     if state == "exists":
-        return "Bu kod, sifat va qism band."
+        return duplicate_text(db, code, int(ep), name)
     return f"✅ Qo‘shildi: {code} · {name}\n{ep}-qism · {quality_name(int(q))}"
 
 

@@ -161,6 +161,19 @@ def read_answer(draft, text):
     return True
 
 
+def duplicate_text(db, code, ep, name):
+    db.invalidate(code)
+    film = db.get(code)
+    label = f"📺 Avval qo‘shilgan · {code} · {name}"
+    if ep == 1 and not (film and (film.get("episodes") or film.get("parts"))):
+        return label
+    present = {n for n, _ in film["versions"]} if film else set()
+    following = ep + 1
+    while following in present:
+        following += 1
+    return f"{label}\n{ep}-qism bazada bor. {following}-qismni yuboring."
+
+
 def finish(db, draft, ask_for):
     code = draft["code"]
     title = draft["title"]
@@ -199,7 +212,9 @@ def finish(db, draft, ask_for):
         return ask_for("code", "Katalog o‘zgardi. Kodni aniqlashtiring.")
     if state == "added" and draft["info"]:
         db.fill_video_info(code, draft["info"])
-    label = "✅ Qo‘shildi" if state == "added" else "📺 Avval qo‘shilgan"
+    if state == "exists":
+        return duplicate_text(db, code, ep, name)
+    label = "✅ Qo‘shildi"
     return f"{label} · {code} · {name}\n{ep}-qism · {quality_name(q)}"
 
 

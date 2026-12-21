@@ -101,23 +101,52 @@ def options(card, code, *, require_photo=False, by_title=None):
     return result
 
 
+class NoSourceReply(RuntimeError):
+    pass
+
+
+class FilePreparing(RuntimeError):
+    pass
+
+
+def preparing(message):
+    return bool(
+        re.search(
+            r"файл е[щш][её] готовится|fayl (?:hali )?tayyorlanmoqda",
+            message.raw_text or "",
+            re.IGNORECASE,
+        )
+    )
+
+
 def wait_for(client, source, after, accepts, *, edited=None):
+    received = False
+    pending = False
     for delay in (0.45, 1, 3, 7, 12):
         time.sleep(delay)
         replies = list(client.iter_messages(source, min_id=after, limit=24))
         check_replies(replies)
         for message in replies:
-            if not message.out and not message.noforwards and accepts(message):
+            if message.out:
+                continue
+            received = True
+            pending = pending or preparing(message)
+            if not message.noforwards and accepts(message):
                 return message
         if edited is not None and getattr(edited, "id", None):
             changed = client.get_messages(source, ids=edited.id)
             if changed and not changed.out and not changed.noforwards:
                 check_replies([changed])
+                pending = pending or preparing(changed)
                 if (
                     changed.raw_text != edited.raw_text
                     or changed.reply_markup != edited.reply_markup
                 ) and accepts(changed):
                     return changed
+    if pending:
+        raise FilePreparing
+    if not received:
+        raise NoSourceReply
     raise RuntimeError("Kutilgan javob kelmadi. Qayta so‘rov yuborilmadi.")
 
 
@@ -349,7 +378,7 @@ def main():
         try:
             transfer(client, source, target, db, args)
         except SourceCooldown as exc:
-            ImportQueue(db).cooldown(exc.seconds)
+            ImportQueue(db).cooldown(exc.seconds, estimated=exc.estimated)
             raise
     finally:
         if client.is_connected():

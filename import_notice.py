@@ -20,7 +20,11 @@ def notice_text(row):
         return "✅ Avto yuklash uchun kutish muddati tugadi.\n" + (
             "Navbat avtomatik davom etadi." if row["enabled"] else "Import o‘chirilgan."
         )
-    source = "@Zakirovs_ai" if row["notice_kind"] == "source" else "Telegram"
+    source = "Telegram" if row["notice_kind"] == "telegram" else "@Zakirovs_ai"
+    heading = {
+        "silent": "Manba javob bermadi · taxminiy tanaffus",
+        "estimate": "Avto yuklash cheklovda · vaqt taxminiy",
+    }.get(row["notice_kind"], "Avto yuklash cheklovda")
     hours, tail = divmod(remaining, 3600)
     minutes, seconds = divmod(tail, 60)
     duration = (
@@ -33,7 +37,7 @@ def notice_text(row):
         else "Import o‘chirilgan."
     )
     return (
-        f"⏳ Avto yuklash cheklovda\n\nManba · {source}\n"
+        f"⏳ {heading}\n\nManba · {source}\n"
         f"Qoldi · {duration}\nKutish tugaydi · {end:%d.%m %H:%M:%S} (Toshkent)\n\n{state}"
     )
 
@@ -100,7 +104,7 @@ def import_state(db, api):
     with db.cursor() as cur:
         cur.execute(
             """UPDATE gm_import_control SET
-            reason=CASE WHEN wait_until<=now() AND notice_kind IN ('source','telegram') THEN '' ELSE reason END,
+            reason=CASE WHEN wait_until<=now() AND notice_kind IN ('source','telegram','silent','estimate') THEN '' ELSE reason END,
             notice_kind=%s,notice_owner=%s,
             notice_message=%s,notice_due=now()+%s*interval '1 second'
             WHERE id=1 AND notice_due=%s AND wait_until=%s""",

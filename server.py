@@ -335,7 +335,10 @@ async def supervise_import(db, api, wake=None):
                 wake.clear()
             state = await asyncio.to_thread(import_state, db, api)
             delay = state.get("tick") or (state["delay"] if state["enabled"] else 0)
-            if delay:
+            if delay and not (
+                state["enabled"]
+                and state.get("notice_kind") in ("source", "silent", "estimate")
+            ):
                 await asyncio.sleep(delay)
                 continue
             if state["enabled"]:

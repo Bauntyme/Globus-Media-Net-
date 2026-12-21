@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS gm_import_queue (
     updated timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE gm_import_queue
+    ADD COLUMN IF NOT EXISTS series_end int NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS completed_parts int[] NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS retry_at timestamptz,
     ADD COLUMN IF NOT EXISTS runner text,
@@ -62,13 +63,15 @@ WHERE state='timeout' AND retry_at IS NULL;
 # document, or a queue flag cannot establish that a film is ready.
 COVERAGE = """
 WITH media AS (
-    SELECT code, array_agg(DISTINCT episode) AS present FROM gm_videos
+    SELECT code, array_agg(DISTINCT episode ORDER BY episode) AS present FROM gm_videos
     WHERE kind='video' AND btrim(file_id)<>'' GROUP BY code
 ), coverage AS (
     SELECT f.code, f.title, m.present IS NULL AS empty, q.state, q.retry_at,
         CASE WHEN m.present IS NOT NULL THEN ARRAY(
-            SELECT part::int FROM jsonb_object_keys(f.episodes) AS part
-            WHERE NOT (part::int=ANY(m.present)) ORDER BY part::int
+            SELECT part FROM generate_series(1,greatest(q.series_end,
+              m.present[cardinality(m.present)],
+              (SELECT max(k::int) FROM jsonb_object_keys(f.episodes) k))) part
+            WHERE NOT (part=ANY(m.present)) ORDER BY part
         ) ELSE '{}'::int[] END AS missing
     FROM gm_films f LEFT JOIN media m USING(code) LEFT JOIN gm_import_queue q USING(code)
     WHERE split_part(f.source,'/',3)='uzmovi.net'
@@ -88,13 +91,14 @@ class ImportQueue:
         self.codes = []
         self.idle = 0
 
-    def reserve(self):
+    def reserve(self, *, watch=False):
         # Acquire the process lease before opening either Telegram session.
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s,expires=now()+interval '3 minutes'
-              WHERE id=1 AND enabled AND wait_until<=now() AND expires<=now() RETURNING id""",
-                (self.owner,),
+              WHERE id=1 AND enabled AND (wait_until<=now() OR (%s AND notice_kind IN ('source','silent','estimate')))
+              AND expires<=now() RETURNING id""",
+                (self.owner, watch),
             )
             return bool(cur.fetchone())
 
@@ -221,7 +225,7 @@ class ImportQueue:
                              (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
                               (state IN ('review','timeout') AND retry_at<=now()))
                              AND (%s OR code=ANY(%s))
-                             ORDER BY (state='running') DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
+                             ORDER BY (state='running') DESC, (series_end>0) DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
                     (self.owner, *scope),
                 )
                 row = cur.fetchone()
@@ -310,15 +314,69 @@ class ImportQueue:
                     return
             time.sleep(min(remaining, 30))
 
-    def cooldown(self, seconds):
+    def watch_state(self):
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_control SET expires=now()+interval '3 minutes'
+                WHERE id=1 AND lease=%s AND enabled
+                RETURNING notice_kind, greatest(0,ceil(extract(epoch FROM wait_until-now())))::int AS delay""",
+                (self.owner,),
+            )
+            return cur.fetchone()
+
+    def cooldown(self, seconds, *, silent=False, estimated=False, telegram=False):
+        kind = (
+            "telegram"
+            if telegram
+            else "silent"
+            if silent
+            else "estimate"
+            if estimated
+            else "source"
+        )
+        reason = {
+            "telegram": "Telegram kutish vaqti",
+            "silent": "Manba javob bermadi · taxminiy tanaffus",
+            "estimate": "Manba cheklovi · vaqt taxminiy",
+            "source": "Manba cheklovi · kutish muddati tugagach davom etadi",
+        }[kind]
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET
-              notice_kind=CASE WHEN enabled THEN 'source' ELSE notice_kind END,
-              notice_due=now(),
-              wait_until=greatest(wait_until,now()+%s*interval '1 second'),
-              reason='Manba cheklovi · kutish muddati tugagach davom etadi' WHERE id=1""",
-                (seconds,),
+              notice_kind=%s,notice_due=now(),
+              wait_until=CASE WHEN %s='source' AND notice_kind IN ('silent','estimate')
+                THEN now()+%s*interval '1 second' ELSE greatest(wait_until,now()+%s*interval '1 second') END,
+              reason=%s WHERE id=1 AND (lease=%s OR NOT enabled) AND
+              (wait_until<=now() OR %s='telegram' OR
+              (%s='source' AND notice_kind IN ('silent','estimate')) OR
+              (%s='estimate' AND notice_kind='silent') OR
+              (%s='source' AND notice_kind='source' AND now()+%s*interval '1 second'>wait_until+interval '2 seconds'))""",
+                (
+                    kind,
+                    kind,
+                    seconds,
+                    seconds,
+                    reason,
+                    self.owner,
+                    kind,
+                    kind,
+                    kind,
+                    kind,
+                    seconds,
+                ),
+            )
+
+    def series_end(self, code):
+        return self.db.read(
+            "SELECT series_end FROM gm_import_queue WHERE code=%s", (code,)
+        )[0]["series_end"]
+
+    def remember_page(self, code, end):
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_queue SET series_end=greatest(series_end,%s)
+                WHERE code=%s AND state='running' AND runner=%s AND slot=%s""",
+                (end, code, self.owner, self.slot),
             )
 
     def completed(self, code):
