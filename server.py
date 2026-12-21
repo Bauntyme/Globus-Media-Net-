@@ -430,10 +430,11 @@ async def serve():
             await asyncio.sleep(21600)
 
     drama_task = asyncio.create_task(refresh_dramas())
+    probe_task = None
     if os.getenv("RENDER"):
         import drama as _drama
 
-        asyncio.create_task(asyncio.to_thread(_drama.probe_once, db))
+        probe_task = asyncio.create_task(asyncio.to_thread(_drama.probe_once, db))
     chart_task = asyncio.create_task(refresh_top())
     loop = asyncio.get_running_loop()
     cast_event = asyncio.Event()
@@ -460,6 +461,8 @@ async def serve():
             try:
                 await asyncio.Event().wait()
             finally:
+                if probe_task:
+                    probe_task.cancel()
                 drama_task.cancel()
                 chart_task.cancel()
                 cast_task.cancel()
