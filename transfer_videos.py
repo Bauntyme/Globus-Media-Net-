@@ -10,7 +10,15 @@ from itertools import batched
 
 from catalog import Store, resolve_code, valid_code
 from import_queue import ImportQueue, Paused
-from media_import import CODE, QUALITY, SOURCE, VideoKey, parse_video, source_title
+from media_import import (
+    CODE,
+    QUALITY,
+    SOURCE,
+    URL_CODE,
+    VideoKey,
+    parse_video,
+    source_title,
+)
 from source_limits import SourceCooldown, check_replies, click_checked
 
 
@@ -55,11 +63,15 @@ def matches_card(card, code, by_title=None):
     if card.out or card.noforwards:
         return False
     text = card.raw_text or ""
-    codes = set(CODE.findall(text))
-    if codes:
-        return codes == {code}
+    codes = set(CODE.findall(text) + URL_CODE.findall(text))
+    codes.update(re.findall(r"(?m)^\s*#([0-9]{1,12})\s*$", text))
+    if codes and codes != {code}:
+        return False
     name = source_title(text)
-    return bool(name and by_title and by_title(name) == code)
+    match = by_title(name) if name and by_title else None
+    if match and match != code:
+        return False
+    return bool(codes or match == code)
 
 
 def options(card, code, *, require_photo=False, by_title=None):
@@ -147,6 +159,7 @@ def requested(client, source, code, films, existing, apply, limit=100, pace=None
     if (
         code
         and code not in cards
+        and not any(k.code == code for k in have)
         and not (films[code]["episodes"] or films[code]["parts"])
     ):
         if not apply:

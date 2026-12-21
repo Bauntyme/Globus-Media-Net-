@@ -72,18 +72,19 @@ class Importer:
 
         self.by_title = lru_cache(maxsize=256)(db.code_for_title)
         self.history = None
+        self.existing_parts = set()
 
     def store(self, videos, film, have):
         new = {}
         for video in videos:
             key = video_key(video, film, self.by_title)
-            if key and key not in have:
+            if key and key.episode not in self.existing_parts and key not in have:
                 new.setdefault(key, video)
         ordered = sorted(
             new.items(), key=lambda item: (item[0].episode, -item[0].quality)
         )
         for batch in batched(ordered, 5):
-            self.queue.check()
+            self.queue.check(film["code"])
             forward_batch(
                 self.client, self.target, self.db, [(msg, key) for key, msg in batch]
             )
@@ -127,9 +128,12 @@ class Importer:
     def run_code(self, code):
         self.db.invalidate(code)
         film = self.db.get(code)
-        if not film:
-            return "review", "Katalogda topilmadi"
+        if not film or film["code"] != code:
+            return "review", "Katalog kodi mos kelmadi"
         have = {VideoKey(code, ep, q) for ep, q in film["versions"]}
+        self.existing_parts = {key.episode for key in have}
+        if self.complete(film, have)[0] == "done":
+            return "done", ""
         # Snapshot once per session. Never rescan 100 messages for every film.
         if self.history is None:
             self.history = list(self.client.iter_messages(self.source, limit=100))
@@ -151,11 +155,23 @@ class Importer:
         if not card:
             card = next((m for m in cards if not PART.search(m.raw_text)), None)
         if card is None:
-            self.queue.check()
+            if self.complete(film, have)[0] == "done":
+                return "done", ""
+            self.queue.check(code)
             self.queue.pace()
             latest = self.client.get_messages(self.source, limit=1)
             if isinstance(latest, list) and latest and hasattr(latest[0], "out"):
                 check_replies(latest)
+            # Another upload may have filled the gap during pacing.
+            self.db.invalidate(code)
+            film = self.db.get(code)
+            if not film or film["code"] != code:
+                return "review", "Katalog kodi mos kelmadi"
+            have = {VideoKey(code, ep, q) for ep, q in film["versions"]}
+            self.existing_parts = {key.episode for key in have}
+            if self.complete(film, have)[0] == "done":
+                return "done", ""
+            self.queue.check(code)
             sent = self.client.send_message(self.source, code)
             card = wait_for(
                 self.client,
@@ -173,7 +189,7 @@ class Importer:
             return self.series(card, film, have)
         if qualities:
             for quality, button in qualities.items():
-                expected = set(map(int, film["episodes"]))
+                expected = set(map(int, film["episodes"])) - self.existing_parts
                 available = {k.episode for k in have if k.quality == quality}
                 if expected and expected <= available:
                     continue
@@ -186,12 +202,13 @@ class Importer:
             return "review", "Qism yoki sifat tugmalari aniqlanmadi"
         return self.complete(film, have)
 
-    def press(self, card, button, matches):
-        self.queue.check()
+    def press(self, code, card, button, matches):
+        self.queue.check(code)
         self.queue.pace()
         latest = self.client.get_messages(self.source, limit=1)[0]
         if hasattr(latest, "out"):
             check_replies([latest])
+        self.queue.check(code)
         click_checked(button)
         return wait_for(self.client, self.source, latest.id, matches, edited=card)
 
@@ -205,7 +222,7 @@ class Importer:
             key = video_key(msg, film, self.by_title)
             return key and key.quality == quality
 
-        response = self.press(card, button, matches)
+        response = self.press(code, card, button, matches)
         if part_buttons(response, code, self.by_title):
             return self.series(response, film, have, quality)
         elif film["episodes"] or film.get("parts"):
@@ -225,6 +242,8 @@ class Importer:
                 return "review", "Qismlar sahifasi takrorlandi"
             for ep in sorted(parts.keys() - seen):
                 seen.add(ep)
+                if ep in self.existing_parts:
+                    continue
                 if quality is not None and VideoKey(code, ep, quality) in have:
                     continue
                 if ep in completed and any(key.episode == ep for key in have):
@@ -238,7 +257,10 @@ class Importer:
             if not button:
                 return self.complete(film, have) if quality is None else None
             card = self.press(
-                card, button, lambda msg: bool(part_buttons(msg, code, self.by_title))
+                code,
+                card,
+                button,
+                lambda msg: bool(part_buttons(msg, code, self.by_title)),
             )
 
     def fetch(self, card, button, film, episode, quality, have):
@@ -256,7 +278,7 @@ class Importer:
                 and (quality is None or key.quality == quality)
             )
 
-        video = self.press(card, button, matches)
+        video = self.press(film["code"], card, button, matches)
         key = video_key(video, film, self.by_title)
         if key and key.episode == episode and key not in have:
             self.store([video], film, have)

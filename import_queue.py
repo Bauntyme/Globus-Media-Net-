@@ -127,6 +127,18 @@ class ImportQueue:
             scope,
         )
         added = cur.rowcount
+        # Manual uploads can fill pending jobs while the importer is offline.
+        # Never take a running code away from the account collecting its qualities.
+        cur.execute(
+            COVERAGE
+            + """
+            UPDATE gm_import_queue q SET state='done',reason='',retry_at=NULL,
+                updated=now(),runner=NULL,slot=NULL
+            FROM coverage c WHERE c.code=q.code AND q.state IN ('pending','timeout','review')
+                AND NOT c.empty AND cardinality(c.missing)=0
+                AND (%s OR q.code=ANY(%s))""",
+            scope,
+        )
         cur.execute(
             COVERAGE
             + """
@@ -175,6 +187,16 @@ class ImportQueue:
             )
             return cur.fetchone()
 
+    @staticmethod
+    def playable(cur, code):
+        cur.execute(
+            COVERAGE
+            + """SELECT code FROM coverage WHERE code=%s
+            AND NOT empty AND cardinality(missing)=0""",
+            (code,),
+        )
+        return bool(cur.fetchone())
+
     def claim(self):
         self.idle = 0
         with self.db.cursor() as cur:
@@ -187,15 +209,24 @@ class ImportQueue:
             if not cur.fetchone():
                 return None
             scope = (not self.codes, self.codes)
-            cur.execute(
-                """SELECT code FROM gm_import_queue WHERE
-                         (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
-                          (state IN ('review','timeout') AND retry_at<=now()))
-                         AND (%s OR code=ANY(%s))
-                         ORDER BY (state='running') DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
-                (self.owner, *scope),
-            )
-            row = cur.fetchone()
+            # Lock a candidate before checking for videos added since seed().
+            while True:
+                cur.execute(
+                    """SELECT code FROM gm_import_queue WHERE
+                             (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
+                              (state IN ('review','timeout') AND retry_at<=now()))
+                             AND (%s OR code=ANY(%s))
+                             ORDER BY (state='running') DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
+                    (self.owner, *scope),
+                )
+                row = cur.fetchone()
+                if not row or not self.playable(cur, row["code"]):
+                    break
+                cur.execute(
+                    """UPDATE gm_import_queue SET state='done',reason='',updated=now(),
+                    retry_at=NULL,runner=NULL,slot=NULL WHERE code=%s""",
+                    (row["code"],),
+                )
             if not row:
                 cur.execute(
                     """SELECT 1 FROM gm_import_queue WHERE state='running'
@@ -239,12 +270,14 @@ class ImportQueue:
             )
             return row["code"]
 
-    def check(self):
+    def check(self, code=None):
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes'
-              WHERE id=1 AND lease=%s AND enabled AND wait_until<=now() RETURNING id""",
-                (self.owner,),
+              WHERE id=1 AND lease=%s AND enabled AND wait_until<=now()
+              AND (%s::text IS NULL OR EXISTS(SELECT FROM gm_import_queue
+                WHERE code=%s AND state='running' AND runner=%s AND slot=%s)) RETURNING id""",
+                (self.owner, code, code, self.owner, self.slot),
             )
             if not cur.fetchone():
                 raise Paused
@@ -302,15 +335,8 @@ class ImportQueue:
 
     def finish(self, code, state, reason="", wait=0, stop=False, notice=""):
         with self.db.cursor() as cur:
-            if state == "done":
-                cur.execute(
-                    COVERAGE
-                    + """SELECT code FROM coverage WHERE code=%s
-                    AND NOT empty AND cardinality(missing)=0""",
-                    (code,),
-                )
-                if not cur.fetchone():
-                    state, reason = "review", "Video yoki qism bazada tasdiqlanmadi"
+            if state == "done" and not self.playable(cur, code):
+                state, reason = "review", "Video yoki qism bazada tasdiqlanmadi"
             cur.execute(
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),

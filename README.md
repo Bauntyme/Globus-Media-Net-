@@ -36,6 +36,8 @@ Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×
 
 Owner `/import gaps` orqali videosi yoki katalogda ko‘rsatilgan qismi yetishmayotgan kodlarni ko‘radi. Import boshlanganida va navbat oxirida Neon’dagi video ID’lari tekshiriladi. Video topilmagan kodlar navbatga qaytadi. Birinchi muvaffaqiyatsiz urinishdan keyin bir soat, ikkinchisidan keyin olti soat, keyingilarida bir kun kutiladi. Telegram uzatishni taqiqlasa, import to‘xtaydi va owner tekshiruvi kerak. Manbada yo‘q videoni admin qo‘lda biriktirishi mumkin.
 
+Avto import videosi bor film yoki barcha ma’lum qismlari tayyor serial kodini manbaga qayta yozmaydi. Katalogdagi kod va posterning o‘zi video borligini bildirmaydi. Qismlari yetishmayotgan serial uchun avval chatdagi mavjud tugmalar tekshiriladi. Kerak bo‘lsa serial kodi qayta so‘raladi, avvaldan bor qismlar o‘tkazib yuboriladi. Yangi qismning manba ko‘rsatgan sifatlari bir urinishda yig‘iladi.
+
 ## Ikkinchi import hisobi
 
 1. Owner importni to‘xtatadi. Mahalliy `.env` ichiga `IMPORT_SECOND_ID` sifatida ikkinchi Telegram hisobining raqamli ID’sini kiriting. U owner va birinchi admindan farq qilishi kerak.
