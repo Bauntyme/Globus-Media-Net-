@@ -215,17 +215,10 @@ def probe_once(db):
 
     with db.cursor() as cur:
         cur.execute(
-            "CREATE TABLE IF NOT EXISTS gm_anime_probe(id serial PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
+            "CREATE TABLE IF NOT EXISTS gm_anime_probe2(id serial PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
         )
-    if db.read("SELECT 1 FROM gm_anime_probe LIMIT 1"):
+    if db.read("SELECT 1 FROM gm_anime_probe2 LIMIT 1"):
         return
-    account = secondary(db, db.staff) or db.staff
-    login = credentials(db, account, second=bool(secondary(db, db.staff)))
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    client = None
-    target_bot = "@Animeuzbf2bot"
-    out = {"account": account.admin, "source": target_bot, "steps": []}
 
     def dump(msg):
         btns = []
@@ -235,7 +228,8 @@ def probe_once(db):
                     {
                         "text": b.text,
                         "data": bool(b.data),
-                        "url": getattr(b.button, "url", None),
+                        "url": getattr(b, "url", None)
+                        or getattr(b.button, "url", None),
                     }
                     for b in row
                 ]
@@ -255,70 +249,111 @@ def probe_once(db):
             "width": getattr(f, "width", None) if f else None,
         }
 
-    try:
-        api_id, api_hash, session = login
-        client = TelegramClient(
-            StringSession(session),
-            api_id,
-            api_hash,
-            receive_updates=False,
-            flood_sleep_threshold=0,
-        )
-        client.connect()
-        source = client.get_entity(target_bot)
-        out["entity_noforwards"] = bool(getattr(source, "noforwards", False))
-
-        def ask(cmd, pause=3.5):
-            sent = client.send_message(source, cmd)
-            time.sleep(pause)
-            msgs = list(
-                client.iter_messages(source, min_id=sent.id, limit=20, reverse=True)
+    targets = [(db.staff, False)]
+    sec = secondary(db, db.staff)
+    if sec:
+        targets.append((sec, True))
+    results = []
+    for account, is_sec in targets:
+        login = credentials(db, account, second=is_sec)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        client = None
+        out = {"account": account.admin, "steps": []}
+        try:
+            api_id, api_hash, session = login
+            client = TelegramClient(
+                StringSession(session),
+                api_id,
+                api_hash,
+                receive_updates=False,
+                flood_sleep_threshold=0,
             )
-            return sent.id, msgs
+            client.connect()
+            source = client.get_entity("@Animeuzbf2bot")
 
-        clicked = False
-        for q in ("/start", "1", "2", "999999"):
-            sid, msgs = ask(q)
-            out["steps"].append({"q": q, "msgs": [dump(m) for m in msgs]})
-            if not clicked and q in ("1", "2"):
-                for m in msgs:
-                    btn = next(
-                        (
-                            b
-                            for row in (m.buttons or [])
-                            for b in row
-                            if b.data
-                            and not getattr(b.button, "requires_password", False)
-                        ),
-                        None,
+            def ask(cmd, pause=3.5, cl=client, src=source):
+                sent = cl.send_message(src, cmd)
+                time.sleep(pause)
+                return sent.id, list(
+                    cl.iter_messages(src, min_id=sent.id, limit=20, reverse=True)
+                )
+
+            sid, msgs = ask("/start", 3.0)
+            out["steps"].append({"q": "/start", "msgs": [dump(m) for m in msgs]})
+            for m in msgs:
+                chk = next(
+                    (
+                        b
+                        for row in (m.buttons or [])
+                        for b in row
+                        if b.data and "tekshir" in (b.text or "").casefold()
+                    ),
+                    None,
+                )
+                if chk:
+                    res = chk.click()
+                    time.sleep(3.0)
+                    after = list(
+                        client.iter_messages(source, min_id=sid, limit=20, reverse=True)
                     )
-                    if btn:
-                        clicked = True
-                        res = btn.click()
-                        time.sleep(4)
-                        after = list(
-                            client.iter_messages(
-                                source, min_id=sid, limit=20, reverse=True
+                    out["steps"].append(
+                        {
+                            "click": chk.text,
+                            "cb": getattr(res, "message", None),
+                            "msgs": [dump(x) for x in after],
+                        }
+                    )
+                    break
+
+            clicked = False
+            for q in ("1", "/start 1", "2", "999999"):
+                sid, msgs = ask(q, 3.5)
+                out["steps"].append({"q": q, "msgs": [dump(m) for m in msgs]})
+                if not clicked and q in ("1", "/start 1", "2"):
+                    for m in msgs:
+                        btn = next(
+                            (
+                                b
+                                for row in (m.buttons or [])
+                                for b in row
+                                if b.data
+                                and not getattr(b.button, "requires_password", False)
+                                and "tekshir" not in (b.text or "").casefold()
+                            ),
+                            None,
+                        )
+                        if btn:
+                            clicked = True
+                            res = btn.click()
+                            time.sleep(4.0)
+                            after = list(
+                                client.iter_messages(
+                                    source, min_id=sid, limit=20, reverse=True
+                                )
                             )
-                        )
-                        out["steps"].append(
-                            {
-                                "click": btn.text,
-                                "cb": getattr(res, "message", None),
-                                "msgs": [dump(x) for x in after],
-                            }
-                        )
-                        break
-            time.sleep(2)
-    except Exception as exc:  # noqa: BLE001 - diagnostic probe captures failure type
-        out["error"] = f"{type(exc).__name__}: {exc}"
-    finally:
-        if client and client.is_connected():
-            client.disconnect()
-        loop.close()
-        asyncio.set_event_loop(None)
+                            out["steps"].append(
+                                {
+                                    "click": btn.text,
+                                    "cb": getattr(res, "message", None),
+                                    "msgs": [dump(x) for x in after],
+                                }
+                            )
+                            break
+                time.sleep(1.5)
+        except Exception as exc:  # noqa: BLE001 - diagnostic probe captures failure type
+            out["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            if client and client.is_connected():
+                client.disconnect()
+            loop.close()
+            asyncio.set_event_loop(None)
+        results.append(out)
     with db.cursor() as cur:
-        cur.execute("INSERT INTO gm_anime_probe(data) VALUES (%s)", (Json(out),))
+        cur.execute(
+            "INSERT INTO gm_anime_probe2(data) VALUES (%s)",
+            (Json({"accounts": results}),),
+        )
 
 
 def run(client, source, target, queue):
