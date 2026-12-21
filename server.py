@@ -55,6 +55,15 @@ def public(film, detail=False):
         year=info.get("facts", {}).get("Yili", ""),
         badges=info.get("badges", []),
     )
+    if not detail:
+        data.update(
+            genre=(info.get("genres") or [""])[0],
+            age=info.get("age", ""),
+            duration=info.get("facts", {}).get("Davomiyligi", ""),
+            synopsis=info.get("about", "")[:250]
+            if film.get("section") == "featured"
+            else "",
+        )
     if detail:
         versions = [
             [ep, q]
@@ -236,7 +245,14 @@ def application(db, api, token, webhook_secret=None):
 
         app.router.add_post("/telegram", receive)
 
-    for path in ["/", "/app.js", "/style.css", "/manrope.woff2", "/font-license.txt"]:
+    for path in [
+        "/",
+        "/app.js",
+        "/music.js",
+        "/style.css",
+        "/manrope.woff2",
+        "/font-license.txt",
+    ]:
         app.router.add_get(path, static)
     app.router.add_get("/health", health)
     app.router.add_get("/api/list", listing)

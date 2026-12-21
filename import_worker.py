@@ -3,6 +3,8 @@
 import os
 import re
 import time
+from functools import lru_cache
+from itertools import batched
 
 from telethon import errors
 from telethon.sessions import StringSession
@@ -10,15 +12,13 @@ from telethon.sync import TelegramClient
 
 from catalog import Store, valid_code
 from import_queue import ImportQueue, Paused
-from media_import import CODE, PART, VideoKey, parse_video
+from media_import import PART, SOURCE, VideoKey
 from telegram_api import Telegram
-from transfer_videos import forward_batch, options, wait_for
-
-SOURCE = "@Zakirovs_ai"
+from transfer_videos import forward_batch, matches_card, message_key, options, wait_for
 
 
-def part_buttons(card, code):
-    if not card.photo or set(CODE.findall(card.raw_text or "")) != {code}:
+def part_buttons(card, code, by_title=None):
+    if not matches_card(card, code, by_title):
         return {}
     parts = {}
     for row in card.buttons or []:
@@ -38,15 +38,9 @@ def part_buttons(card, code):
     return parts
 
 
-def video_key(msg, film):
-    if msg.out or msg.noforwards or not msg.video:
-        return None
+def video_key(msg, film, by_title=None):
     try:
-        return parse_video(
-            msg.raw_text or "",
-            msg.file.height,
-            lambda c: film if c == film["code"] else None,
-        )
+        return message_key(msg, lambda c: film if c == film["code"] else None, by_title)
     except ValueError:
         return None
 
@@ -56,10 +50,55 @@ class Importer:
         self.client, self.source, self.target = client, source, target
         self.db, self.queue = db, queue
 
-    def store(self, video, key, have):
-        self.queue.check()
-        forward_batch(self.client, self.target, self.db, [(video, key)])
-        have.add(key)
+        self.by_title = lru_cache(maxsize=256)(db.code_for_title)
+        self.history = None
+
+    def store(self, videos, film, have):
+        new = {}
+        for video in videos:
+            key = video_key(video, film, self.by_title)
+            if key and key not in have:
+                new.setdefault(key, video)
+        ordered = sorted(
+            new.items(), key=lambda item: (item[0].episode, -item[0].quality)
+        )
+        for batch in batched(ordered, 5):
+            self.queue.check()
+            forward_batch(
+                self.client, self.target, self.db, [(msg, key) for key, msg in batch]
+            )
+            have.update(key for key, _ in batch)
+        return bool(new)
+
+    def direct(self, first, after, film, have):
+        # The source may deliver a whole series in one burst. Read only fresh
+        # replies, and stop after consecutive quiet polls or a bounded window.
+        messages = {first.id: first}
+        quiet = 0
+        cursor = after
+        for _ in range(25):
+            time.sleep(0.85)
+            before = len(messages)
+            for msg in self.client.iter_messages(self.source, min_id=cursor, limit=500):
+                cursor = max(cursor, msg.id)
+                if video_key(msg, film, self.by_title):
+                    messages[msg.id] = msg
+            quiet = quiet + 1 if len(messages) == before else 0
+            if quiet >= 2:
+                break
+        self.store(messages.values(), film, have)
+        if quiet < 2:
+            return "review", "Javoblar hali tugamagan"
+        return self.complete(film, have)
+
+    @staticmethod
+    def complete(film, have):
+        expected = set(map(int, film["episodes"]))
+        if expected - {key.episode for key in have}:
+            return "review", "Barcha qismlar ko‘rinmadi"
+        if not have:
+            return "review", "Video kelmadi"
+        return "done", ""
 
     def run_code(self, code):
         self.db.invalidate(code)
@@ -67,20 +106,18 @@ class Importer:
         if not film:
             return "review", "Katalogda topilmadi"
         have = {VideoKey(code, ep, q) for ep, q in film["versions"]}
-        history = list(self.client.iter_messages(self.source, limit=100))
-        card = None
-        for msg in history:
-            if msg.out or msg.noforwards:
-                continue
-            key = video_key(msg, film)
-            if key and key not in have:
-                self.store(msg, key, have)
-            if (
-                not card
-                and msg.photo
-                and (options(msg, code) or part_buttons(msg, code))
-            ):
-                card = msg
+        # Snapshot once per session. Never rescan 100 messages for every film.
+        if self.history is None:
+            self.history = list(self.client.iter_messages(self.source, limit=100))
+        self.store(self.history, film, have)
+
+        def is_card(msg):
+            return bool(
+                options(msg, code, by_title=self.by_title)
+                or part_buttons(msg, code, self.by_title)
+            )
+
+        card = next((msg for msg in self.history if is_card(msg)), None)
         if card is None:
             self.queue.check()
             sent = self.client.send_message(self.source, code)
@@ -88,36 +125,26 @@ class Importer:
                 self.client,
                 self.source,
                 sent.id,
-                lambda m: (
-                    (m.photo and set(CODE.findall(m.raw_text or "")) == {code})
-                    or video_key(m, film)
-                ),
+                lambda m: is_card(m) or video_key(m, film, self.by_title),
             )
+            if card.video and not is_card(card):
+                return self.direct(card, sent.id, film, have)
             if card.video:
-                key = video_key(card, film)
-                if key not in have:
-                    self.store(card, key, have)
-                return "review", "Video keldi, sifatlar ro‘yxati olinmadi"
-
-        qualities = options(card, code)
-        parts = part_buttons(card, code)
+                self.store([card], film, have)
+        qualities = options(card, code, by_title=self.by_title)
+        parts = part_buttons(card, code, self.by_title)
         if parts and qualities:
             return "review", "Qism va sifat birgalikda ko‘rsatilgan. Tekshirish kerak"
         if parts:
             for ep, button in parts.items():
-                if any(key.episode == ep for key in have):
-                    continue
                 self.fetch(button, film, ep, None, have)
-            expected = set(map(int, film["episodes"]))
-            if expected - {key.episode for key in have}:
-                return "review", "Barcha qismlar ko‘rinmadi"
         elif qualities and not film["episodes"]:
             for quality, button in qualities.items():
                 if VideoKey(code, 1, quality) not in have:
                     self.fetch(button, film, 1, quality, have)
         else:
             return "review", "Qism yoki sifat tugmalari aniqlanmadi"
-        return "done", ""
+        return self.complete(film, have)
 
     def fetch(self, button, film, episode, quality, have):
         self.queue.check()
@@ -127,11 +154,11 @@ class Importer:
         def matches(msg):
             if (
                 quality is None
-                and options(msg, film["code"], require_photo=False)
+                and options(msg, film["code"], by_title=self.by_title)
                 and {a or b for a, b in PART.findall(msg.raw_text)} == {str(episode)}
             ):
                 return True
-            key = video_key(msg, film)
+            key = video_key(msg, film, self.by_title)
             return (
                 key
                 and key.episode == episode
@@ -139,11 +166,13 @@ class Importer:
             )
 
         video = wait_for(self.client, self.source, latest, matches)
-        key = video_key(video, film)
+        key = video_key(video, film, self.by_title)
         if key and key not in have:
-            self.store(video, key, have)
+            self.store([video], film, have)
         if quality is None:
-            for q, option in options(video, film["code"], require_photo=False).items():
+            for q, option in options(
+                video, film["code"], by_title=self.by_title
+            ).items():
                 if VideoKey(film["code"], episode, q) not in have:
                     self.fetch(option, film, episode, q, have)
 

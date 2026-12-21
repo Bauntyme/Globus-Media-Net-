@@ -4,7 +4,7 @@ import urllib.error
 
 from catalog import resolve_code, valid_code
 from import_queue import ImportQueue, embedded, missing_keys
-from media_import import QUALITY, parse_video, video_quality
+from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
 
 HOME = [button("🏠", "Bosh menyu", "home")]
@@ -185,7 +185,14 @@ def upload(db, msg, kind):
         or not re.match(r"^[0-9]{1,12}\s+", caption)
     ):
         try:
-            key = parse_video(caption, video.get("height"), db.get)
+            key = parse_video(
+                caption,
+                video.get("height"),
+                db.get,
+                width=video.get("width"),
+                filename=video.get("file_name"),
+                by_title=db.code_for_title,
+            )
         except ValueError as exc:
             return f"⚠️ {exc} Videoga javob qilib /bind KOD QISM SIFAT yozing. Masalan, /bind 9219 1 720p"
         if key:
@@ -291,7 +298,7 @@ def handle(db, msg, admin, api, action=""):
         missing = missing_keys() if embedded() else []
         stats = ImportQueue(db).control("status" if missing and op == "start" else op)
         state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
-        note = "Import admin hisobidan @Zakirovs_ai ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
+        note = f"Import admin hisobidan {SOURCE} ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
         if missing:
             state = "Sozlanmagan"
             note = (
@@ -351,7 +358,10 @@ def handle(db, msg, admin, api, action=""):
             else:
                 try:
                     quality = video_quality(
-                        reply.get("caption", ""), video.get("height")
+                        reply.get("caption", ""),
+                        video.get("height"),
+                        video.get("width"),
+                        video.get("file_name"),
                     )
                 except ValueError:
                     return say(

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS gm_videos (
  PRIMARY KEY(code,episode,quality)
 );
 CREATE INDEX IF NOT EXISTS gm_films_sort ON gm_films ((code::bigint) DESC);
+CREATE INDEX IF NOT EXISTS gm_films_search ON gm_films(search);
 CREATE TABLE IF NOT EXISTS gm_genres (
  genre text NOT NULL,code text REFERENCES gm_films(code) ON DELETE CASCADE,
  PRIMARY KEY(genre,code));
@@ -196,6 +197,10 @@ class Store:
         for row in self.read(" UNION ALL ".join(statements), values):
             result[row["section"]].append(row)
         return result
+
+    def code_for_title(self, name):
+        rows = self.read("SELECT code FROM gm_films WHERE search=%s LIMIT 2", (name,))
+        return rows[0]["code"] if len(rows) == 1 else None
 
     def get(self, code):
         code = resolve_code(code)

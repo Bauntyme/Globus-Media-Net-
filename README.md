@@ -17,6 +17,16 @@ Mavjud Render Web Service importni o‘zi ishga tushiradi. Alohida pullik xizmat
 
 Manba javob bermasa, noma’lum tugma, to‘liq ochilmagan qismlar yoki himoyalangan fayl uchrasa, tegishli kod tekshiruvga qolishi mumkin. Uchta ketma-ket javobsiz so‘rovdan keyin import to‘xtaydi. Telegram belgilagan kutish muddati saqlanadi. Muvaffaqiyatli kodlar orasida kamida 5 soniya tanaffus bor. Butun katalogning tugash vaqti manba javoblari va qismlar soniga bog‘liq.
 
+## Videoni tanish
+
+Admin botga ruxsatli videoni izohi bilan forward qilishi mumkin. Kino kodi bo‘lmasa, bot `Nomi` qatorini katalogdan qidiradi. Bir xil nomdagi filmlarni adashtirmaslik uchun faqat yagona moslik qabul qilinadi. Serial uchun qism raqami kerak. Qo‘lda tanlash uchun videoga javob sifatida `/bind 9247 12 406p` yuboring.
+
+Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×556 video 720p sinfiga kiradi. 720×406 uchun balandlik 406p bo‘ladi. Aniqlanmagan variant «Asl sifat» deb saqlanadi. Bir kod, qism va sifat uchun mavjud video almashtirilmaydi.
+
+## Mini App
+
+Nota tugmasi «Carol of the Bells» kuyining instrumental talqinini yoqadi. Brauzer ovozni Web Audio orqali yaratadi. Ilova fonga o‘tganda musiqa to‘xtaydi. Qor va musiqa sozlamalari qurilmada saqlanadi.
+
 ## Windows’da ishga tushirish
 
 1. Birinchi ishga tushirish uchun `.env.example` nusxasini `.env` nomi bilan saqlab, `BOT_TOKEN`, `ADMIN_ID` va Neon bergan `DATABASE_URL` qiymatlarini to‘ldiring. Python 3.12 bilan `KinoBot.cmd` faylini oching.

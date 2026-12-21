@@ -9,18 +9,33 @@ from getpass import getpass
 from itertools import batched
 
 from catalog import Store, resolve_code, valid_code
-from media_import import CODE, QUALITY, VideoKey, parse_video
+from media_import import CODE, QUALITY, SOURCE, VideoKey, parse_video, source_title
+
+
+def message_key(msg, lookup, by_title=None):
+    if not msg.video or msg.out or msg.noforwards:
+        return None
+    return parse_video(
+        msg.raw_text or "",
+        msg.file.height,
+        lookup,
+        width=getattr(msg.file, "width", None),
+        filename=getattr(msg.file, "name", None),
+        by_title=by_title,
+    )
+
+
 from telegram_api import Telegram
 
 
-def candidates(messages, films, existing, codes, counts):
+def candidates(messages, films, existing, codes, counts, by_title=None):
     seen = set(existing)
     for message in messages:
         if not message.video or message.out or message.noforwards:
             counts["o‘tkazildi"] += 1
             continue
         try:
-            key = parse_video(message.raw_text or "", message.file.height, films.get)
+            key = message_key(message, films.get, by_title)
         except ValueError:
             counts["noaniq"] += 1
             continue
@@ -34,20 +49,33 @@ def candidates(messages, films, existing, codes, counts):
         yield message, key
 
 
-def options(card, code, *, require_photo=True):
+def matches_card(card, code, by_title=None):
+    if card.out or card.noforwards:
+        return False
+    text = card.raw_text or ""
+    codes = set(CODE.findall(text))
+    if codes:
+        return codes == {code}
+    name = source_title(text)
+    return bool(name and by_title and by_title(name) == code)
+
+
+def options(card, code, *, require_photo=False, by_title=None):
     """Only accept plain quality callbacks on the card for this exact film."""
     if (
         card.out
         or card.noforwards
         or (require_photo and not card.photo)
-        or set(CODE.findall(card.raw_text or "")) != {code}
+        or not matches_card(card, code, by_title)
     ):
         return {}
     result = {}
     for row in card.buttons or []:
         for button in row:
             match = re.fullmatch(
-                r"\s*(?:📥\ufe0f?\s*)?([0-9]{3,4})[pP]\s*", button.text
+                r"\s*(?:(?:📥|🎬|📺|▶|⬇)\ufe0f?\s*)?(?:(?:Full\s*)?HD\s*)?([0-9]{3,4})\s*[pр](?:\s*(?:HD|Full\s*HD))?\s*",
+                button.text,
+                re.IGNORECASE,
             )
             if (
                 match
@@ -60,7 +88,7 @@ def options(card, code, *, require_photo=True):
 
 
 def wait_for(client, source, after, accepts):
-    for delay in (1, 2, 4, 6, 10):
+    for delay in (0.45, 1, 3, 7, 12):
         time.sleep(delay)
         for message in client.iter_messages(source, min_id=after, limit=12):
             if not message.out and not message.noforwards and accepts(message):
@@ -89,7 +117,11 @@ def requested(client, source, code, films, existing, apply, limit=100):
         if message.video:
             try:
                 key = parse_video(
-                    message.raw_text or "", message.file.height, films.get
+                    message.raw_text or "",
+                    message.file.height,
+                    films.get,
+                    width=getattr(message.file, "width", None),
+                    filename=getattr(message.file, "name", None),
                 )
             except ValueError:
                 continue
@@ -127,10 +159,7 @@ def missing_qualities(client, source, card, code, films, have, apply):
             if not msg.video:
                 return False
             try:
-                return (
-                    parse_video(msg.raw_text or "", msg.file.height, films.get)
-                    == wanted
-                )
+                return message_key(msg, films.get) == wanted
             except ValueError:
                 return False
 
@@ -141,6 +170,10 @@ def missing_qualities(client, source, card, code, films, have, apply):
 
 def forward_batch(client, target, db, batch):
     messages = [msg for msg, _ in batch]
+    if not messages or any(
+        msg.out or msg.noforwards or not msg.video for msg in messages
+    ):
+        raise ValueError("Himoyalangan yoki noto‘g‘ri video.")
     keys = {key for _, key in batch}
     sent = client.forward_messages(
         target, messages if len(batch) > 1 else messages[0], silent=True
@@ -151,7 +184,7 @@ def forward_batch(client, target, db, batch):
         and (len(sent) != len(batch) or not all(sent))
     ):
         raise RuntimeError("Telegram hamma xabarni uzatmadi.")
-    for delay in (1, 2, 4, 8, 15, 30):
+    for delay in (0.45, 1, 2, 4, 8, 15, 30):
         time.sleep(delay)
         if len(keys) == 1:
             key = next(iter(keys))
@@ -203,7 +236,7 @@ def transfer(client, source, target, db, args):
     else:
         messages = client.iter_messages(source, limit=args.limit)
     counts = Counter()
-    queue = candidates(messages, films, existing, args.code, counts)
+    queue = candidates(messages, films, existing, args.code, counts, db.code_for_title)
     for batch in batched(queue, getattr(args, "batch", 1)):
         for _, key in batch:
             print(f"{key.code} · {key.episode}-qism · {key.quality}p", flush=True)
@@ -250,10 +283,10 @@ def main():
         parser.error("Kod yoki limit noto‘g‘ri.")
     args.code = {resolve_code(c) for c in args.code or []}
     if args.request and (
-        len(args.code) > 1 or args.source.casefold() != "@zakirovs_ai"
+        len(args.code) > 1 or args.source.casefold() != SOURCE.casefold()
     ):
         parser.error(
-            "--request uchun --source @Zakirovs_ai va bitta --code yoki --all kerak"
+            f"--request uchun --source {SOURCE} va bitta --code yoki --all kerak"
         )
     if not (os.getenv("TG_API_ID") and os.getenv("TG_API_HASH")):
         parser.error(".env ichida TG_API_ID va TG_API_HASH kerak.")

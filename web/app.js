@@ -5,10 +5,13 @@ const inTelegram = !!tg?.initData;
 if (inTelegram) {
   tg.ready();
   tg.expand();
-  tg.setHeaderColor?.("#090e19");
-  tg.setBackgroundColor?.("#090e19");
+  tg.setHeaderColor?.("#0c0d0f");
+  tg.setBackgroundColor?.("#0c0d0f");
 }
 const paths = {
+  music:
+    "M9 18V5l12-3v14M9 9l12-3M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 16a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0",
+  check: "M4 12l5 5 11-11",
   chart: "M3 17l6-6 4 4 8-10M14 5h7v7",
   india:
     "M3 9h18v11H3z M3 9l-1-4 18-3 1 4-18 3M7 5l3 3M14 3l3 3M10 12l5 2.5-5 2.5z",
@@ -57,13 +60,13 @@ const tabs = {
   saved: ["Saqlangan", "save"],
 };
 const sections = {
+  movies: ["Kinolar", "film"],
+  series: ["Seriallar", "tv"],
   popular: ["Ko‘p ko‘rilganlar", "chart"],
   winter: ["Yangi yil kinolari", "snow"],
-  ready: ["Botdagi videolar", "send"],
-  movies: ["Yangi kinolar", "spark"],
-  series: ["Seriallar", "tv"],
+  ready: ["Barcha videolar", "send"],
 };
-const allTabs = { ...tabs, ...sections, all: ["Barcha filmlar", "film"] };
+const allTabs = { ...sections, ...tabs, all: ["Barcha filmlar", "film"] };
 const genres = {
   india: "Hind kinolari",
   horror: "Qo‘rqinchli",
@@ -88,7 +91,11 @@ function genreButtons(home = false) {
     )
     .join("");
 }
-$("#quick").innerHTML = genreButtons(true);
+$("#quick").innerHTML =
+  genreButtons(true) +
+  '<button data-tab="popular">' +
+  icon("chart", false, 18) +
+  "Ko‘p ko‘rilganlar</button>";
 const main = $("#home"),
   modal = $("#detail"),
   input = $("#query"),
@@ -137,19 +144,8 @@ $("#snowToggle").onclick = () => {
     localStorage.setItem("globus:snow", snowy ? "on" : "off");
   } catch {}
 };
-$("#lights").innerHTML = Array.from(
-  { length: Math.ceil(innerWidth / 32) },
-  (_, i) =>
-    '<b style="margin-top:' +
-    (3 + 6 * Math.abs(Math.sin(i / 4))) +
-    "px;animation-delay:-" +
-    i * 0.73 +
-    "s;color:" +
-    ["#ffbf62", "#ff5472", "#8be8ff", "#86fad2"][i % 4] +
-    '"></b>',
-).join("");
 $("#snow").innerHTML = Array.from(
-  { length: Math.min(86, Math.ceil(innerWidth / 13)) },
+  { length: Math.min(45, Math.ceil(innerWidth / 17)) },
   () => {
     let s = 1 + Math.random() * 3;
     return (
@@ -199,23 +195,17 @@ document.addEventListener(
   true,
 );
 function card(f) {
-  return (
-    '<button class="card" data-open="' +
-    esc(f.code) +
-    '"><span class="poster">' +
-    image(f.poster) +
-    (f.rank ? '<span class="rank">' + f.rank + "</span>" : "") +
-    '<span class="code">#' +
-    esc(f.code) +
-    "</span>" +
-    (f.ready ? icon("send", true, 17) : "") +
-    '</span><span class="cardTitle">' +
-    esc(f.title) +
-    '</span><span class="cardSmall">' +
-    (f.parts ? f.parts + " qism · " : "") +
-    (f.ready ? "Telegramda ko‘rish" : "Video hali yo‘q") +
-    "</span></button>"
-  );
+  const details = [f.year, f.parts ? f.parts + " qism" : f.genre]
+    .filter(Boolean)
+    .join(" · ");
+  return `<button class="card" data-open="${esc(f.code)}">
+     <span class="poster">${image(f.poster || f.banner)}
+       ${f.rank ? '<span class="rank">TOP ' + esc(f.rank) + "</span>" : ""}
+       <span class="code">#${esc(f.code)}</span>
+     </span>
+     <span class="cardTitle">${esc(f.title)}</span>
+     ${details ? '<span class="cardSmall">' + esc(details) + "</span>" : ""}
+     </button>`;
 }
 function bookmark(f) {
   return (
@@ -230,15 +220,27 @@ function bookmark(f) {
     "</button>"
   );
 }
+function duration(value) {
+  return (value || "")
+    .replaceAll("|", " ")
+    .replace(/^0soat\s*/, "")
+    .replace(/(\d)(soat|min|daq)/g, "$1 $2")
+    .replace(/min\b/g, "daq")
+    .trim();
+}
 function metadata(f) {
-  const info = f.info || {},
-    labels = [f.year, ...(f.badges || [])].filter(Boolean);
-  if (!f.badges?.length) labels.push(info.genres?.[0], info.age);
-  if (f.parts) labels.push(f.parts + " qism");
+  const info = f.info || {};
+  const labels = [
+    f.year,
+    f.genre || info.genres?.[0] || f.badges?.[0],
+    f.parts
+      ? f.parts + " qism"
+      : duration(f.duration || info.facts?.Davomiyligi),
+    f.age || info.age,
+  ];
   return (
     '<div class="meta">' +
-    labels
-      .filter(Boolean)
+    [...new Set(labels.filter(Boolean))]
       .map((x) => "<span>" + esc(x) + "</span>")
       .join("") +
     "</div>"
@@ -249,48 +251,32 @@ function slide(i) {
   clearTimeout(timer);
   index = (i + carousel.length) % carousel.length;
   const f = carousel[index],
-    winter = f.holiday || f.code === "9262";
-  hero.classList.remove("shimmer");
-  hero.innerHTML =
-    image(f.banner || f.poster, false) +
-    '<div class="heroCopy"><span class="label">' +
-    icon(winter ? "snow" : "spark", false, 17) +
-    (winter ? "Yangi yil tanlovi" : "Hafta premyerasi") +
-    "</span><h1>" +
-    esc(f.title) +
-    "</h1>" +
-    metadata(f) +
-    '<div class="heroBtns"><button class="cta" data-open="' +
-    f.code +
-    '">' +
-    icon(f.ready ? "play" : "info", f.ready, 17) +
-    (f.ready ? "Kinoni ko‘rish" : "Film haqida") +
-    "</button>" +
-    bookmark(f) +
-    "</div></div>" +
-    '<div class="heroNav"><div class="dots">' +
-    carousel
-      .map(
-        (_, n) =>
-          '<button aria-label="' +
-          (n + 1) +
-          '-film" data-slide="' +
-          n +
-          '" class="' +
-          (n === index ? "current" : "") +
-          '"></button>',
-      )
-      .join("") +
-    '</div><button class="round" aria-label="Avvalgi film" data-slide="' +
-    (index - 1) +
-    '">' +
-    icon("prev") +
-    '</button><button class="round" aria-label="Keyingi film" data-slide="' +
-    (index + 1) +
-    '">' +
-    icon("next") +
-    "</button></div>";
-  if (!motion.matches) timer = setTimeout(advance, 12000);
+    multi = carousel.length > 1;
+  hero.className = "hero" + (f.banner ? "" : " portrait");
+  hero.innerHTML = `
+    <div class="backdrop">${image(f.banner || f.poster, false)}</div>
+    <div class="heroCopy">
+      <div class="kicker">${f.holiday ? "Yangi yil tanlovi" : "Bugungi tanlov"}<span>#${esc(f.code)}</span></div>
+      <h1 class="${f.title.length > 18 ? "long" : ""}">${esc(f.title)}</h1>
+      ${metadata(f)}
+      ${f.synopsis ? '<p class="intro">' + esc(f.synopsis) + "</p>" : ""}
+      <div class="heroBtns">
+        <button class="cta" data-open="${esc(f.code)}">${icon("play", true, 17)}${f.parts ? "Serialni ko‘rish" : "Kinoni ko‘rish"}</button>
+        ${bookmark(f)}
+      </div>
+    </div>
+    ${
+      multi
+        ? `<div class="heroNav">
+      <button class="round" aria-label="Avvalgi film" data-slide="${index - 1}">${icon("prev")}</button>
+      <div class="dots">${carousel.map((item, n) => `<button aria-label="${esc(item.title)}" data-slide="${n}" class="${n === index ? "current" : ""}"></button>`).join("")}</div>
+      <button class="round" aria-label="Keyingi film" data-slide="${index + 1}">${icon("next")}</button>
+    </div>`
+        : ""
+    }`;
+  if (multi && !motion.matches) timer = setTimeout(advance, 12000);
+  const backdrop = hero.querySelector(".backdrop");
+  backdrop.onclick = () => detail(f.code);
 }
 function advance() {
   if (
@@ -311,7 +297,7 @@ hero.ontouchstart = (e) => {
 };
 hero.ontouchend = (e) => {
   const dx = e.changedTouches[0].clientX - finger;
-  if (Math.abs(dx) > 46) slide(index - Math.sign(dx));
+  if (carousel.length > 1 && Math.abs(dx) > 46) slide(index - Math.sign(dx));
 };
 function failure(node) {
   node.innerHTML =
@@ -328,21 +314,20 @@ function home() {
   });
   landing
     .then(({ featured: items }) => {
-      carousel = items.sort(
-        (a, b) => Number(b.code === "9262") - Number(a.code === "9262"),
-      );
+      carousel = [...items]
+        .sort((a, b) => Number(!!b.banner) - Number(!!a.banner))
+        .slice(0, 6);
       if (!items.length) hero.hidden = true;
       else slide(0);
     })
     .catch(() => failure(hero));
-  for (const [k, [title, symbol]] of Object.entries(sections)) {
+  for (const [k, [title]] of Object.entries(sections)) {
+    if (k === "ready") continue;
     const section = document.createElement("section");
     section.className = k;
     section.innerHTML =
       '<div class="sectionHead"><h2>' +
-      icon(symbol) +
       title +
-      (k === "popular" ? '<span class="topLabel">TOP 10</span>' : "") +
       '</h2><div class="railNav"><button data-scroll="-1" aria-label="Oldingi filmlar">' +
       icon("prev", false, 15) +
       '</button><button data-scroll="1" aria-label="Keyingi filmlar">' +
@@ -358,6 +343,17 @@ function home() {
     landing
       .then((data) => {
         const items = data[k] || [];
+        if (k === "popular" && items.length < 3) {
+          section.remove();
+          return;
+        }
+        const ranks = new Map(
+          (data.popular || []).map((f) => [f.code, f.rank]),
+        );
+        if (k === "movies" || k === "series") {
+          for (const film of items) film.rank = ranks.get(film.code);
+        }
+        if (items.length < 7) section.classList.add("short");
         if (!items.length) {
           section.remove();
           return;
@@ -423,7 +419,11 @@ async function browse(k, more = false, search = false) {
   }
   if (k === "saved") {
     grid.innerHTML =
-      Object.values(saved).filter((f) => f.ready).reverse().map(card).join("") ||
+      Object.values(saved)
+        .filter((f) => f.ready)
+        .reverse()
+        .map(card)
+        .join("") ||
       empty(
         "Saqlash belgisini bosing. Tanlagan kinolaringiz shu yerda turadi.",
       );
@@ -470,11 +470,7 @@ function about(f) {
   const i = f.info || {},
     facts = { ...(i.facts || {}) };
   delete facts.Nomi;
-  if (facts.Davomiyligi)
-    facts.Davomiyligi = facts.Davomiyligi.replace(
-      /(\d)(soat|min)/g,
-      "$1 $2",
-    ).replaceAll("|", " ");
+  if (facts.Davomiyligi) facts.Davomiyligi = duration(facts.Davomiyligi);
   if (i.age) facts["Yosh chegarasi"] = i.age;
   if (i.ratings?.length) facts["Reyting"] = i.ratings.join(" · ");
   if (i.people?.length) facts["Ijodkorlar"] = i.people.join(", ");
@@ -505,7 +501,7 @@ function versions() {
     .filter(([ep, q]) => q === quality)
     .map(([ep]) => ep);
   if (!available.includes(part)) part = available[0];
-  const isSeries = f.numbers.length > 1 || f.numbers[0] !== 1;
+  const isSeries = f.parts > 0 || f.numbers.length > 1 || f.numbers[0] !== 1;
   $("#options").innerHTML =
     '<h3>Video sifati</h3><div class="chips">' +
     qs
@@ -518,12 +514,13 @@ function versions() {
           '" aria-pressed="' +
           (q === quality) +
           '">' +
+          (q === quality ? icon("check", false, 16) : "") +
           (q === 0 ? "Asl sifat" : q + "p") +
           "</button>",
       )
       .join("") +
     '</div><div class="row"><button class="cta" data-send>' +
-    icon("play", true, 17) +
+    icon("send", false, 19) +
     (isSeries ? part + "-qismni ko‘rish" : "Kinoni ko‘rish") +
     "</button>" +
     bookmark(f) +
@@ -684,6 +681,8 @@ function toggleSave(code) {
       poster: item.poster,
       ready: item.ready,
       parts: item.parts,
+      year: item.year,
+      genre: item.genre || item.info?.genres?.[0],
     };
   try {
     localStorage.setItem("globus:saved", JSON.stringify(saved));
@@ -692,6 +691,7 @@ function toggleSave(code) {
     .querySelectorAll('[data-save="' + code + '"]')
     .forEach((b) => (b.outerHTML = bookmark(item)));
   if (tab === "saved") browse("saved");
+  tg?.HapticFeedback?.selectionChanged?.();
 }
 document.addEventListener("click", (event) => {
   const b = event.target.closest("button");
