@@ -94,6 +94,7 @@ class ImportQueue:
         self.db = db
         self.owner = runner or uuid.uuid4().hex
         self.slot = slot
+        self.has_peer = False
         self.codes = []
         self.idle = 0
 
@@ -118,6 +119,7 @@ class ImportQueue:
 
     def peer(self):
         queue = ImportQueue(self.db, runner=self.owner, slot=2)
+        self.has_peer = True
         queue.codes = self.codes
         return queue
 
@@ -241,10 +243,18 @@ class ImportQueue:
                              (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
                               (state IN ('review','timeout') AND retry_at<=now()))
                              AND (%s OR code=ANY(%s))
+                             AND (slot IS NULL OR slot=%s)
                              AND (%s=1 OR code<>%s)
-                             ORDER BY (code=%s) DESC, (state='running') DESC,
+                             ORDER BY (code=%s) DESC, (state='running') DESC, (slot IS NOT NULL) DESC,
                                (series_end>0) DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
-                    (self.owner, *scope, self.slot, PRIMARY_SERIES, PRIMARY_SERIES),
+                    (
+                        self.owner,
+                        *scope,
+                        self.slot,
+                        self.slot,
+                        PRIMARY_SERIES,
+                        PRIMARY_SERIES,
+                    ),
                 )
                 row = cur.fetchone()
                 if not row or not self.playable(cur, row["code"]):
@@ -261,12 +271,22 @@ class ImportQueue:
                     self.idle = 3
                     return None
                 cur.execute(
-                    """SELECT 1 FROM gm_import_queue WHERE state='running'
-                    AND runner=%s LIMIT 1""",
-                    (self.owner,),
+                    """SELECT 1 FROM gm_import_queue WHERE slot=2
+                    AND (state IN ('pending','running') OR
+                         (state IN ('review','timeout') AND retry_at<=now()))
+                    AND (%s OR code=ANY(%s)) LIMIT 1""",
+                    scope,
                 )
                 if cur.fetchone():
-                    self.idle = 3
+                    if self.has_peer:
+                        self.idle = 3
+                    else:
+                        cur.execute(
+                            """UPDATE gm_import_control SET enabled=false,
+                            reason='2-hisobning tugallanmagan kodlari bor. Hisobni qayta ulang.'
+                            WHERE id=1 AND lease=%s""",
+                            (self.owner,),
+                        )
                     return None
                 # Check again for new titles and stale 'done' flags before ending.
                 added = self.reconcile(cur)
@@ -449,7 +469,8 @@ class ImportQueue:
             )
             if cur.fetchone():
                 cur.execute(
-                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),slot=NULL,runner=NULL,
+                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),
+                          slot=CASE WHEN %s='done' THEN NULL ELSE slot END,runner=NULL,
                           retry_at=CASE WHEN %s THEN now()+CASE
                               WHEN series_end>1 AND attempts<=3 AND %s='review' AND EXISTS (
                                   SELECT FROM gm_videos v WHERE v.code=gm_import_queue.code
@@ -462,6 +483,7 @@ class ImportQueue:
                     (
                         state,
                         reason,
+                        state,
                         state in ("timeout", "review") and not stop,
                         state,
                         code,
