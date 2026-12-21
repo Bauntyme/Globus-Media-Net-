@@ -274,7 +274,7 @@ def handle(db, msg, admin, api, action=""):
         return
     staff = admin if isinstance(admin, Staff) else Staff(admin)
     owner = chat == staff.owner
-    editor = owner or chat == staff.admin
+    editor = staff.editor(chat)
     text = msg.get("text", "").strip()
     cmd = text.partition(" ")[0].split("@")[0]
 
@@ -321,8 +321,10 @@ def handle(db, msg, admin, api, action=""):
         if action == "accounts":
             linked = "Ulangan" if ready(db, staff) else "QR orqali ulash kerak"
             other = secondary(db, staff)
+            admins = ", ".join(map(str, staff.all_admins())) or "—"
+            label = "Adminlar" if len(staff.all_admins()) > 1 else "Admin"
             return say(
-                f"👑 Owner · {staff.owner}\n📝 Admin · {staff.admin or '—'}\n📥 Manba · {SOURCE}\nTelegram · {linked}\nIkkinchi import hisobi · {other.admin if other else 'Ulanmagan'}\n\nBirinchi hisob uchun ImportSetup.cmd, ikkinchisi uchun ImportSecond.cmd faylini oching.",
+                f"👑 Owner · {staff.owner}\n📝 {label} · {admins}\n📥 Manba · {SOURCE}\nTelegram · {linked}\nIkkinchi import hisobi · {other.admin if other else 'Ulanmagan'}\n\nBirinchi hisob uchun ImportSetup.cmd, ikkinchisi uchun ImportSecond.cmd faylini oching.",
                 [panel_button(True), HOME],
             )
         if action == "stats":
@@ -417,7 +419,7 @@ def handle(db, msg, admin, api, action=""):
             f"Bo‘sh kodlar — {stats.get('empty', '—')}\nQismi yetishmaydi — {stats.get('partial', '—')}\n"
             f"Qayta so‘raladi — {stats.get('scheduled', '—')}\n"
             f"Jami videolar — {stats['files']}\n"
-            + f"So‘rovlar oralig‘i — {stats.get('request_gap', 20)} soniya\n"
+            + f"So‘rovlar oralig‘i — {stats.get('request_gap', 10)} soniya\n"
             + (
                 f"⏳ Kutish — {stats['delay'] // 60} daqiqa {stats['delay'] % 60} soniya\n"
                 if stats["delay"]

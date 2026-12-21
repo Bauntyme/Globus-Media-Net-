@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS gm_import_secondary (
     recipient text NOT NULL,
     paired_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS gm_admins (
+    owner_id bigint NOT NULL,
+    admin_id bigint NOT NULL CHECK(admin_id>0 AND admin_id<>owner_id),
+    added_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(owner_id, admin_id)
+);
 """
 
 
@@ -29,11 +35,39 @@ CREATE TABLE IF NOT EXISTS gm_import_secondary (
 class Staff:
     owner: int
     admin: int | None = None
+    admins: tuple[int, ...] = ()
+
+    def editor(self, user_id):
+        return user_id == self.owner or user_id == self.admin or user_id in self.admins
+
+    def all_admins(self):
+        return tuple(
+            dict.fromkeys(
+                uid for uid in (self.admin, *self.admins) if uid and uid != self.owner
+            )
+        )
 
 
 def owner_id():
     # ADMIN_ID was the owner setting in the first Render release.
     return int(os.environ.get("OWNER_ID") or os.environ["ADMIN_ID"])
+
+
+def _extra_admin_ids(owner):
+    ids = []
+    for raw in os.getenv("EXTRA_ADMIN_IDS", "").split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        try:
+            uid = int(item)
+        except ValueError as exc:
+            raise ValueError("Admin ID noto‘g‘ri.") from exc
+        if uid <= 0 or uid == owner:
+            raise ValueError("Owner va admin alohida hisoblar bo‘lishi kerak.")
+        if uid not in ids:
+            ids.append(uid)
+    return ids
 
 
 def load_staff(db):
@@ -56,7 +90,26 @@ def load_staff(db):
         admin = registered
     if owner <= 0 or admin == owner or admin < 0:
         raise ValueError("Owner va admin alohida hisoblar bo‘lishi kerak.")
-    return Staff(owner, admin or None)
+    extra = _extra_admin_ids(owner)
+    if extra:
+        with db.cursor() as cur:
+            for uid in extra:
+                cur.execute(
+                    "INSERT INTO gm_admins(owner_id,admin_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (owner, uid),
+                )
+    extra_rows = db.read(
+        "SELECT admin_id FROM gm_admins WHERE owner_id=%s ORDER BY added_at, admin_id",
+        (owner,),
+    )
+    admins = tuple(
+        dict.fromkeys(
+            r["admin_id"]
+            for r in extra_rows
+            if r["admin_id"] > 0 and r["admin_id"] != owner and r["admin_id"] != admin
+        )
+    )
+    return Staff(owner, admin or None, admins)
 
 
 def recipient_key():

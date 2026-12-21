@@ -23,11 +23,13 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
 );
 ALTER TABLE gm_import_control
     ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
-    ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 20,
+    ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 10,
     ADD COLUMN IF NOT EXISTS notice_kind text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS notice_owner bigint,
     ADD COLUMN IF NOT EXISTS notice_message bigint,
     ADD COLUMN IF NOT EXISTS notice_due timestamptz NOT NULL DEFAULT now();
+ALTER TABLE gm_import_control
+    ALTER COLUMN request_gap SET DEFAULT 10;
 INSERT INTO gm_import_control(id) VALUES (1) ON CONFLICT DO NOTHING;
 UPDATE gm_import_control SET notice_kind=CASE WHEN reason LIKE 'Manba cheklovi%' THEN 'source' ELSE 'telegram' END
 WHERE enabled AND wait_until>now() AND notice_kind='' AND

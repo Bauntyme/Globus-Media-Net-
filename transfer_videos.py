@@ -336,7 +336,7 @@ def main():
     try:
         client.start(code_callback=lambda: getpass("Telegram tasdiqlash kodi: "))
         db = Store()
-        if client.get_me().id != db.staff.admin:
+        if not db.staff or client.get_me().id not in db.staff.all_admins():
             raise ValueError("Faqat bot admini import qila oladi.")
         target = client.get_entity("@" + me["username"])
         if not target.bot or target.id != me["id"]:
