@@ -15,8 +15,9 @@ from aiohttp import web
 from access import Staff, owner_id, public_key
 from bot import deliver, dispatch, parts, run
 from broadcast import deliver_one
-from catalog import GENRE_NAMES, ROOT, Store, valid_code
+from catalog import GENRE_NAMES, ROOT, Store, normalize, valid_code
 from genres import update_top
+from idub import index as drama_index
 from import_notice import import_state
 from import_queue import ImportQueue, embedded
 from sync_catalog import enrich
@@ -137,6 +138,7 @@ def application(db, api, token, webhook_secret=None):
         if tab not in (
             "winter",
             "series",
+            "dramas",
             "ready",
             "movies",
             "all",
@@ -147,14 +149,39 @@ def application(db, api, token, webhook_secret=None):
         start = min(int(start), 100000)
         q = req.query.get("q", "").strip()[:100]
         count = 24
+        if tab == "dramas" and req.query.get("pending") == "1":
+            upcoming = await cached(
+                ("upcoming", q, start),
+                lambda: db.read(
+                    """SELECT title,poster,genres,expected
+                FROM gm_dramas d WHERE strpos(search,%s)>0 AND NOT EXISTS(
+                SELECT FROM gm_videos v WHERE v.code=(8000000+d.remote)::text
+                    AND v.kind='video' AND btrim(v.file_id)<>'')
+                ORDER BY (poster<>'') DESC,(remote=234) DESC,remote LIMIT 25 OFFSET %s""",
+                    (normalize(q), start),
+                ),
+                30,
+            )
+            return web.json_response(
+                {"items": upcoming[:count], "more": len(upcoming) > count}
+            )
         rows = await cached(
             (tab, q, start, genre, db.revision),
             lambda: db.list(tab, q, start, count + 1, genre),
             25,
         )
-        return web.json_response(
-            {"items": [public(f) for f in rows[:count]], "more": len(rows) > count}
-        )
+        data = {"items": [public(f) for f in rows[:count]], "more": len(rows) > count}
+        if tab == "dramas" and not start:
+            stats = await cached(
+                ("dramas-stats",),
+                lambda: db.read(
+                    """SELECT count(*) AS total,count(*) FILTER(WHERE state='done') AS complete FROM gm_dramas"""
+                ),
+                60,
+            )
+            if stats:
+                data["stats"] = stats[0]
+        return web.json_response(data)
 
     async def home(req):
         result = await cached(("home", db.revision), db.home, 25)
@@ -337,6 +364,7 @@ async def supervise_import(db, api, wake=None):
             delay = state.get("tick") or (state["delay"] if state["enabled"] else 0)
             if delay and not (
                 state["enabled"]
+                and not state.get("drama_mode")
                 and state.get("notice_kind") in ("source", "silent", "estimate")
             ):
                 await asyncio.sleep(delay)
@@ -393,6 +421,15 @@ async def serve():
                 print("TOP 10 yangilanmadi", type(exc).__name__, flush=True)
             await asyncio.sleep(3600)
 
+    async def refresh_dramas():
+        while True:
+            try:
+                await asyncio.to_thread(drama_index, db)
+            except Exception as exc:  # noqa: BLE001 - keep the previous directory on upstream failure
+                print("Drama katalogi", type(exc).__name__, flush=True)
+            await asyncio.sleep(21600)
+
+    drama_task = asyncio.create_task(refresh_dramas())
     chart_task = asyncio.create_task(refresh_top())
     loop = asyncio.get_running_loop()
     cast_event = asyncio.Event()
@@ -419,6 +456,7 @@ async def serve():
             try:
                 await asyncio.Event().wait()
             finally:
+                drama_task.cancel()
                 chart_task.cancel()
                 cast_task.cancel()
                 if worker:
@@ -453,6 +491,7 @@ async def serve():
                     )
         await work
     finally:
+        drama_task.cancel()
         chart_task.cancel()
         cast_task.cancel()
         if worker:

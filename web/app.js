@@ -23,6 +23,7 @@ const paths = {
   home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
   film: "M3 3h18v18H3z M7 3v18M17 3v18M3 8h4m10 0h4M3 16h4m10 0h4M7 12h10",
   tv: "M2 7Q2 5 4 5h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2z M8 2l4 3 4-3M10 10l5 3-5 3Z",
+  dramas: "M12 20 4 12a5 5 0 0 1 8-6 5 5 0 0 1 8 6z M10 9l5 3-5 3z",
   save: "M6 3h12q1 0 1 1v17l-7-4-7 4V4q0-1 1-1Z",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5",
   play: "M6 4q0-2 2-1l13 8q1 1 0 2L8 21q-2 1-2-1Z",
@@ -58,6 +59,7 @@ const tabs = {
   home: ["Bosh sahifa", "home"],
   movies: ["Kinolar", "film"],
   series: ["Seriallar", "tv"],
+  dramas: ["Dramalar", "dramas"],
   saved: ["Saqlangan", "save"],
 };
 const sections = {
@@ -74,6 +76,7 @@ const genres = {
   comedy: "Komediya",
 };
 let genre = "";
+let dramaPending = false;
 function genreButtons(home = false) {
   const items = { "": home ? "Katalog" : "Barcha janrlar", ...genres };
   return Object.entries(items)
@@ -93,6 +96,9 @@ function genreButtons(home = false) {
     .join("");
 }
 $("#quick").innerHTML =
+  '<button data-tab="dramas">' +
+  icon("dramas", false, 18) +
+  "Dramalar</button>" +
   genreButtons(true) +
   '<button data-tab="series">' +
   icon("tv", false, 18) +
@@ -175,7 +181,13 @@ async function get(url) {
 function list(section, q = "", offset = 0, category = "") {
   return get(
     "/api/list?" +
-      new URLSearchParams({ tab: section, q, offset, genre: category }),
+      new URLSearchParams({
+        tab: section,
+        q,
+        offset,
+        genre: category,
+        pending: section === "dramas" && dramaPending ? 1 : 0,
+      }),
   );
 }
 function image(url, lazy = true) {
@@ -202,6 +214,23 @@ document.addEventListener(
   },
   true,
 );
+function upcoming(f) {
+  const cover = f.poster
+    ? image(f.poster)
+    : '<span class="waitingArt">' +
+      icon("dramas", false, 36) +
+      esc(f.title) +
+      "</span>";
+  return (
+    '<article class="card"><span class="poster">' +
+    cover +
+    '<span class="code">Navbatda</span></span><span class="cardTitle">' +
+    esc(f.title) +
+    '</span><span class="cardSmall">' +
+    esc([f.expected + " qism", f.genres?.[0]].filter(Boolean).join(" · ")) +
+    "</span></article>"
+  );
+}
 function card(f) {
   const details = [
     f.year,
@@ -413,6 +442,8 @@ function empty(text) {
 async function browse(k, more = false, search = false) {
   const id = ++request;
   if (!search) input.value = "";
+  if (k === "dramas") genre = "";
+  else dramaPending = false;
   const q = input.value.trim();
   tab = k;
   main.hidden = k !== "home";
@@ -432,13 +463,13 @@ async function browse(k, more = false, search = false) {
           ? "Ko‘p ko‘rilganlar · UZMOVi"
           : genres[genre] || allTabs[k][0],
     );
-  $("#genres").innerHTML = ["saved", "popular"].includes(k)
+  $("#genres").innerHTML = ["saved", "popular", "dramas"].includes(k)
     ? ""
     : genreButtons();
   $("#filters").innerHTML =
     k === "saved"
       ? ""
-      : ["all", "movies", "series", "winter", "ready"]
+      : ["all", "movies", "series", "dramas", "winter", "ready"]
           .map(
             (key) =>
               '<button class="' +
@@ -452,6 +483,19 @@ async function browse(k, more = false, search = false) {
           .join("");
   if (k === "popular")
     $("#filters").innerHTML = '<span class="chartNote">Bugungi TOP 10</span>';
+  if (k === "dramas")
+    $("#filters").innerHTML = ["Botda bor", "Navbatda"]
+      .map(
+        (title, i) =>
+          '<button data-dramas="' +
+          i +
+          '" class="' +
+          (Boolean(i) === dramaPending ? "selected" : "") +
+          '">' +
+          title +
+          "</button>",
+      )
+      .join("");
   $("#more").hidden = true;
   if (!more) {
     pageOffset = 0;
@@ -473,14 +517,27 @@ async function browse(k, more = false, search = false) {
   try {
     const result = await list(k, q, pageOffset, genre);
     if (id !== request) return;
+    if (k === "dramas" && result.stats)
+      $("#genres").textContent =
+        "Katalogda " +
+        result.stats.total +
+        " ta · To‘liq yig‘ilgan " +
+        result.stats.complete +
+        " ta";
     if (!more) grid.innerHTML = "";
     grid.insertAdjacentHTML(
       "beforeend",
-      result.items.map(card).join("") ||
+      result.items
+        .map(k === "dramas" && dramaPending ? upcoming : card)
+        .join("") ||
         empty(
-          k === "ready"
-            ? "Hozircha botga video qo‘shilmagan."
-            : "Hech narsa topilmadi. Boshqa nom yoki kod yozing.",
+          k === "dramas" && !q
+            ? dramaPending
+              ? "Navbat bo‘sh."
+              : "Hozircha video yo‘q. «Navbatda» bo‘limida dramalar ro‘yxatini ko‘ring."
+            : k === "ready"
+              ? "Hozircha botga video qo‘shilmagan."
+              : "Hech narsa topilmadi. Boshqa nom yoki kod yozing.",
         ),
     );
     pageOffset += result.items.length;
@@ -496,8 +553,10 @@ input.oninput = () => {
   typing = setTimeout(
     () =>
       browse(
-        input.value.trim() || genre
-          ? ["all", "movies", "series", "winter", "ready"].includes(tab)
+        input.value.trim() || genre || tab === "dramas"
+          ? ["all", "movies", "series", "dramas", "winter", "ready"].includes(
+              tab,
+            )
             ? tab
             : "all"
           : "home",
@@ -740,7 +799,10 @@ document.addEventListener("click", (event) => {
   const b = event.target.closest("button");
   if (!b) return;
   const d = b.dataset;
-  if (d.tab) {
+  if (d.dramas !== undefined) {
+    dramaPending = d.dramas === "1";
+    browse("dramas", false, true);
+  } else if (d.tab) {
     clearTimeout(typing);
     genre = "";
     browse(d.tab);
@@ -771,5 +833,7 @@ modal.onclick = (e) => {
 if (inTelegram) tg.BackButton?.onClick(() => modal.close());
 home();
 browse("home");
+if (new URLSearchParams(location.search).get("tab") === "dramas")
+  browse("dramas");
 const initial = new URLSearchParams(location.search).get("film");
 if (/^[0-9]{1,12}$/.test(initial)) detail(initial);

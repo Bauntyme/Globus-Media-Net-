@@ -104,3 +104,12 @@ code,part,quality,kind,file_id
 `.env`, video fayllar, loglar va CSV fayllar Git’dan chiqarilgan. Chat yoki skrinshotda ko‘ringan kalitlarni yangilaganda yangi qiymatlarni `.env`ga qo‘yib botni qayta ishga tushiring.
 
 [Telegram Mini Apps](https://core.telegram.org/bots/webapps) · [Telegram Bot API](https://core.telegram.org/bots/api) · [UZMOVi](https://uzmovi.net/) · [Render Blueprint](https://render.com/docs/blueprint-spec)
+
+
+## Drama importi
+
+Owner menyusidagi «Dramalar importi» yoki `/drama` orqali boshqariladi. «Boshlash» birinchi Telegram hisobini drama navbatiga o‘tkazadi. Ikki kino navbati saqlanadi. Drama navbati tugaganda yoki «To‘xtatish» bosilganda oldingi kino importi davom etadi. Umumiy kutish muddati saqlanadi.
+
+Kanal e’lonlaridan olingan kodlar `gm_dramas` jadvalida turadi. Dastlabki to‘liq indeks uchun `python -c "from catalog import Store; from idub import index; index(Store(), full=True)"` ishlatiladi. Render ishga tushganda va har olti soatda kanalning so‘nggi ikki sahifasi hamda IDUB posterlari tekshiriladi. Sayt nomi aniq mos kelsa poster bog‘lanadi. Manba kodi 234 uchun mahalliy kod 8000234 bo‘ladi.
+
+Video manbasi @Drama_tv_robot. Katalogdagi kutilgan barcha qismlar Telegram videosi sifatida bazaga birikkanda drama yig‘ilgan hisoblanadi. Nomi mos kelmagan, himoyalangan yoki yetishmagan video tekshiruvda qoladi. «Qayta urinish» tekshiruvdagi yozuvlarni navbatga qaytaradi. Import to‘xtagan bo‘lsa, «Boshlash»ni ham bosing.

@@ -2,6 +2,7 @@ import os
 import re
 import urllib.error
 
+import drama
 from access import Staff, owner_id, ready, secondary
 from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
@@ -82,6 +83,7 @@ def panel(owner):
                     button("📝", "Xabar tarqatish", "cast:write"),
                     button("🔎", "Xabar holati", "cast:status"),
                 ],
+                [button("📺", "Dramalar importi", "drama:status")],
                 [button("🪪", "Admin va ulanish", "accounts")],
             ]
         )
@@ -367,6 +369,13 @@ def handle(db, msg, admin, api, action=""):
             app_button() + [HOME],
         )
     kind = next((k for k in ("video", "document") if k in msg), None)
+    if action.startswith("drama:") or cmd == "/drama":
+        if not owner:
+            return say("🔒 Faqat owner uchun.")
+        op = action.partition(":")[2] or text.partition(" ")[2] or "status"
+        if op == "start" and (not staff.admin or (embedded() and not ready(db, staff))):
+            return say("Avval birinchi import hisobini ulang.")
+        return drama.panel(db, op, say)
     if action.startswith("import:") or cmd == "/import":
         if not owner:
             return say(

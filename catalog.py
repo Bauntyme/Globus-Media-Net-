@@ -159,6 +159,7 @@ class Store:
         query = resolve_code(query)
         filters = {
             "popular": "true",
+            "dramas": "source LIKE 'https://t.me/Drama_tv_robot?start=%%'",
             "all": "true",
             "winter": "holiday",
             "series": "episodes<>'{}' OR EXISTS "
