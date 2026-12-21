@@ -4,6 +4,10 @@ import os
 import time
 import uuid
 
+BUTTON_GAP = 2
+# Fazilat xonim va qizlari stays on the owner's selected import session.
+PRIMARY_SERIES = "398"
+
 
 def embedded():
     return (
@@ -22,6 +26,7 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
     reason text NOT NULL DEFAULT ''
 );
 ALTER TABLE gm_import_control
+    ADD COLUMN IF NOT EXISTS next_button timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 10,
     ADD COLUMN IF NOT EXISTS notice_kind text NOT NULL DEFAULT '',
@@ -236,8 +241,10 @@ class ImportQueue:
                              (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
                               (state IN ('review','timeout') AND retry_at<=now()))
                              AND (%s OR code=ANY(%s))
-                             ORDER BY (state='running') DESC, (series_end>0) DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
-                    (self.owner, *scope),
+                             AND (%s=1 OR code<>%s)
+                             ORDER BY (code=%s) DESC, (state='running') DESC,
+                               (series_end>0) DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
+                    (self.owner, *scope, self.slot, PRIMARY_SERIES, PRIMARY_SERIES),
                 )
                 row = cur.fetchone()
                 if not row or not self.playable(cur, row["code"]):
@@ -248,6 +255,11 @@ class ImportQueue:
                     (row["code"],),
                 )
             if not row:
+                # Only the primary can conclude that all eligible jobs are done.
+                # Its reserved series is deliberately invisible to the peer.
+                if self.slot == 2:
+                    self.idle = 3
+                    return None
                 cur.execute(
                     """SELECT 1 FROM gm_import_queue WHERE state='running'
                     AND runner=%s LIMIT 1""",
@@ -302,14 +314,15 @@ class ImportQueue:
             if not cur.fetchone():
                 raise Paused
 
-    def pace(self, manual=False):
+    def pace(self, manual=False, *, button=False):
         """Reserve one source action, shared across workers, restarts and CLI."""
         while True:
             with self.db.cursor() as cur:
                 cur.execute(
                     """SELECT enabled, lease, wait_until>now() AS blocked,
-                    extract(epoch FROM next_request-now()) AS remaining
-                    FROM gm_import_control WHERE id=1 FOR UPDATE"""
+                    extract(epoch FROM (CASE WHEN %s THEN next_button ELSE next_request END)-now()) AS remaining
+                    FROM gm_import_control WHERE id=1 FOR UPDATE""",
+                    (button,),
                 )
                 row = cur.fetchone()
                 if row["blocked"] or (manual and row["enabled"]):
@@ -318,10 +331,14 @@ class ImportQueue:
                     raise Paused("Import to‘xtagan")
                 remaining = float(row["remaining"])
                 if remaining <= 0:
-                    cur.execute("""UPDATE gm_import_control
-                        SET next_request=clock_timestamp()+request_gap*interval '1 second',
+                    cur.execute(
+                        """UPDATE gm_import_control
+                        SET next_request=CASE WHEN %s THEN next_request ELSE clock_timestamp()+request_gap*interval '1 second' END,
+                        next_button=CASE WHEN %s THEN clock_timestamp()+%s*interval '1 second' ELSE next_button END,
                         expires=CASE WHEN lease='' THEN expires ELSE now()+interval '3 minutes' END
-                        WHERE id=1""")
+                        WHERE id=1""",
+                        (button, button, BUTTON_GAP),
+                    )
                     return
             time.sleep(min(remaining, 30))
 

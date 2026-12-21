@@ -274,7 +274,7 @@ class Importer:
 
     def press(self, code, card, button, matches):
         self.queue.check(code)
-        self.queue.pace()
+        self.queue.pace(button=True)
         latest = self.client.get_messages(self.source, limit=24)
         check_replies(latest)
         latest = latest[0]

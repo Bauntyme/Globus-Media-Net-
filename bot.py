@@ -5,7 +5,7 @@ import urllib.error
 from access import Staff, owner_id, ready, secondary
 from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
-from import_queue import ImportQueue, embedded
+from import_queue import BUTTON_GAP, ImportQueue, embedded
 from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
 from video_intake import (
@@ -427,7 +427,7 @@ def handle(db, msg, admin, api, action=""):
             f"Bo‘sh kodlar — {stats.get('empty', '—')}\nQismi yetishmaydi — {stats.get('partial', '—')}\n"
             f"Qayta so‘raladi — {stats.get('scheduled', '—')}\n"
             f"Jami videolar — {stats['files']}\n"
-            + f"So‘rovlar oralig‘i — {stats.get('request_gap', 10)} soniya\n"
+            + f"Kodlar oralig‘i — {stats.get('request_gap', 10)} soniya\nTugmalar oralig‘i — {BUTTON_GAP} soniya\n"
             + (
                 f"⏳ Kutish — {stats['delay'] // 60} daqiqa {stats['delay'] % 60} soniya\n"
                 if stats["delay"]
