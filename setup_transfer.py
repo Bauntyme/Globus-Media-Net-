@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import tkinter as tk
 from tkinter import simpledialog
 
@@ -13,7 +14,7 @@ from PIL import ImageTk
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 
-from access import seal_credentials
+from access import Staff, seal_credentials, secondary
 from catalog import Store
 
 
@@ -38,8 +39,25 @@ def service_key():
     return key
 
 
-def save(db, recipient, sealed):
+def save(db, recipient, sealed, second=None):
     with db.cursor() as cur:
+        cur.execute("SELECT enabled FROM gm_import_control WHERE id=1 FOR UPDATE")
+        if cur.fetchone()["enabled"]:
+            raise PairError("Avval importni to‘xtating.")
+        if second:
+            if second.owner != db.staff.owner or second.admin in (
+                db.staff.admin,
+                db.staff.owner,
+            ):
+                raise PairError("Ikkinchi hisob boshqa bo‘lishi kerak.")
+            cur.execute(
+                """INSERT INTO gm_import_secondary(owner_id,admin_id,sealed,recipient)
+                VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING owner_id""",
+                (second.owner, second.admin, sealed, recipient),
+            )
+            if not cur.fetchone():
+                raise PairError("Ikkinchi hisob allaqachon ulangan.")
+            return
         cur.execute(
             """UPDATE gm_import_account SET sealed=%s,recipient=%s,paired_at=now()
                      WHERE owner_id=%s AND admin_id=%s AND sealed IS NULL
@@ -54,7 +72,8 @@ def save(db, recipient, sealed):
 
 
 class Pairing:
-    def __init__(self):
+    def __init__(self, second=False):
+        self.second = second
         self.root = tk.Tk()
         self.root.title("Globus Media • Telegram admin")
         self.root.configure(bg="#101116")
@@ -62,8 +81,13 @@ class Pairing:
         self.running = True
         self.root.protocol("WM_DELETE_WINDOW", self.stop)
         self.label("Globus Media", 18, "#ffcf48")
-        admin = os.environ["IMPORT_ADMIN_ID"]
-        self.label(f"Telegram admin · {admin}", 12)
+        self.account = int(
+            os.environ["IMPORT_SECOND_ID" if second else "IMPORT_ADMIN_ID"]
+        )
+        self.label(
+            ("2-import hisobi" if second else "Telegram admin") + f" · {self.account}",
+            12,
+        )
         self.label(
             "Telefonda shu akkauntni tanlang. Sozlamalar → Qurilmalar → Kompyuterni ulash orqali QR kodni skanerlang.",
             10,
@@ -147,26 +171,37 @@ class Pairing:
         db = await asyncio.to_thread(Store)
         api_id = int(os.environ["TG_API_ID"])
         api_hash = os.environ["TG_API_HASH"]
-        admin = int(os.environ["IMPORT_ADMIN_ID"])
-        if admin != db.staff.admin or admin == db.staff.owner:
-            raise PairError("Admin ID mos kelmadi.")
-        rows = await asyncio.to_thread(
-            db.read,
-            "SELECT sealed IS NOT NULL AS paired FROM gm_import_account WHERE owner_id=%s AND admin_id=%s",
-            (db.staff.owner, admin),
-        )
-        if not rows:
-            raise PairError("Avval Neon’da import adminini sozlang.")
-        if rows[0]["paired"]:
-            raise PairError(
-                "Sessiya allaqachon ulangan. Owner menyusida «Avto yuklash» bo‘limini oching."
+        admin = self.account
+        if admin <= 0 or admin == db.staff.owner:
+            raise PairError("Import hisobini tekshiring.")
+        if (
+            await asyncio.to_thread(
+                db.read, "SELECT enabled FROM gm_import_control WHERE id=1"
             )
+        )[0]["enabled"]:
+            raise PairError("Avval importni to‘xtating.")
+        if self.second:
+            if admin == db.staff.admin:
+                raise PairError("Boshqa Telegram hisobini tanlang.")
+            if await asyncio.to_thread(secondary, db, db.staff):
+                raise PairError("Ikkinchi hisob allaqachon ulangan.")
+        elif admin != db.staff.admin:
+            raise PairError("Admin ID mos kelmadi.")
+        elif await asyncio.to_thread(
+            db.read,
+            "SELECT 1 FROM gm_import_account WHERE owner_id=%s AND admin_id=%s AND sealed IS NOT NULL",
+            (db.staff.owner, admin),
+        ):
+            raise PairError("Admin allaqachon ulangan.")
+        account = Staff(db.staff.owner, admin)
         self.status.configure(text="Telegram bilan bog‘lanmoqda…")
         client = TelegramClient(
             StringSession(),
             api_id,
             api_hash,
-            device_model="Globus Media Import",
+            device_model="Globus Media Import 2"
+            if self.second
+            else "Globus Media Import",
             connection_retries=2,
             flood_sleep_threshold=0,
         )
@@ -183,12 +218,14 @@ class Pairing:
                 )
             self.status.configure(text="Admin tasdiqlandi. Sessiya shifrlanmoqda…")
             sealed = seal_credentials(
-                recipient, db.staff, api_id, api_hash, client.session.save()
+                recipient, account, api_id, api_hash, client.session.save()
             )
             # Do not interrupt a committed pairing with a simultaneous window close.
             self.root.protocol("WM_DELETE_WINDOW", lambda: None)
             self.close.configure(state="disabled")
-            await asyncio.to_thread(save, db, recipient, sealed)
+            await asyncio.to_thread(
+                save, db, recipient, sealed, account if self.second else None
+            )
             saved = True
         finally:
             self.root.protocol("WM_DELETE_WINDOW", self.stop)
@@ -197,7 +234,7 @@ class Pairing:
                 await client.log_out()
             await client.disconnect()
             db.pool.closeall()
-        return "Admin ulandi! Owner Telegram’da /owner → Avto yuklash → Boshlash tugmasini bossin."
+        return "Hisob ulandi! Owner Telegram’da /owner → Avto yuklash → Boshlash tugmasini bossin."
 
     async def run(self):
         task = asyncio.create_task(self.pair())
@@ -234,7 +271,7 @@ if __name__ == "__main__":
     if os.getenv("RENDER"):
         raise SystemExit("Ulash dasturini kompyuterda ishga tushiring.")
     try:
-        asyncio.run(Pairing().run())
+        asyncio.run(Pairing(second="--second" in sys.argv).run())
     except Exception as error:  # noqa: BLE001 - do not disclose login details
         raise SystemExit(
             "Ulanish oynasini ochib bo‘lmadi. " + type(error).__name__

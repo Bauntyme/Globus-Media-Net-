@@ -15,6 +15,13 @@ CREATE TABLE IF NOT EXISTS gm_import_account (
     recipient text,
     paired_at timestamptz
 );
+CREATE TABLE IF NOT EXISTS gm_import_secondary (
+    owner_id bigint PRIMARY KEY,
+    admin_id bigint NOT NULL CHECK(admin_id>0 AND admin_id<>owner_id),
+    sealed bytea NOT NULL,
+    recipient text NOT NULL,
+    paired_at timestamptz NOT NULL DEFAULT now()
+);
 """
 
 
@@ -92,10 +99,19 @@ def ready(db, staff):
     )
 
 
-def credentials(db, staff):
+def secondary(db, staff):
+    rows = db.read(
+        "SELECT admin_id FROM gm_import_secondary WHERE owner_id=%s", (staff.owner,)
+    )
+    if rows and rows[0]["admin_id"] != staff.admin:
+        return Staff(staff.owner, rows[0]["admin_id"])
+    return None
+
+
+def credentials(db, staff, *, second=False):
     if not staff.admin:
         raise ValueError("Import uchun alohida admin kerak.")
-    if all(
+    if not second and all(
         os.getenv(k, "").strip() for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
     ):
         return (
@@ -106,8 +122,9 @@ def credentials(db, staff):
     key = recipient_key()
     if not key:
         raise ValueError("Import kaliti yo‘q.")
+    table = "gm_import_secondary" if second else "gm_import_account"
     rows = db.read(
-        "SELECT sealed FROM gm_import_account WHERE owner_id=%s AND admin_id=%s AND recipient=%s AND sealed IS NOT NULL",
+        f"SELECT sealed FROM {table} WHERE owner_id=%s AND admin_id=%s AND recipient=%s AND sealed IS NOT NULL",
         (staff.owner, staff.admin, public_key()),
     )
     if not rows:

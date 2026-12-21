@@ -229,7 +229,11 @@ def application(db, api, token, webhook_secret=None):
         )
 
     async def health(req):
-        return web.json_response({"status": "ok"})
+        result = web.json_response({"status": "ok"})
+        revision = os.getenv("RENDER_GIT_COMMIT", "")
+        if re.fullmatch("[0-9a-f]{40,64}", revision):
+            result.headers["X-Revision"] = revision[:12]
+        return result
 
     if webhook_secret:
         processed = set()

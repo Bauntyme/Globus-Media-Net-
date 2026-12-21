@@ -41,7 +41,11 @@ CREATE TABLE IF NOT EXISTS gm_import_queue (
 );
 ALTER TABLE gm_import_queue
     ADD COLUMN IF NOT EXISTS completed_parts int[] NOT NULL DEFAULT '{}',
-    ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+    ADD COLUMN IF NOT EXISTS retry_at timestamptz,
+    ADD COLUMN IF NOT EXISTS runner text,
+    ADD COLUMN IF NOT EXISTS slot smallint;
+CREATE UNIQUE INDEX IF NOT EXISTS gm_import_one_job_per_slot
+ ON gm_import_queue(runner,slot) WHERE state='running';
 CREATE INDEX IF NOT EXISTS gm_import_retry ON gm_import_queue(retry_at) WHERE retry_at IS NOT NULL;
 -- Recover unanswered codes from releases that did not schedule retries.
 UPDATE gm_import_queue SET retry_at=updated+interval '1 hour'
@@ -72,11 +76,35 @@ class Paused(Exception):
 
 
 class ImportQueue:
-    def __init__(self, db):
+    def __init__(self, db, *, runner=None, slot=1):
         self.db = db
-        self.owner = uuid.uuid4().hex
+        self.owner = runner or uuid.uuid4().hex
+        self.slot = slot
         self.codes = []
         self.idle = 0
+
+    def reserve(self):
+        # Acquire the process lease before opening either Telegram session.
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_control SET lease=%s,expires=now()+interval '3 minutes'
+              WHERE id=1 AND enabled AND wait_until<=now() AND expires<=now() RETURNING id""",
+                (self.owner,),
+            )
+            return bool(cur.fetchone())
+
+    def release(self):
+        with self.db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_control SET expires=now(),lease=''
+                WHERE id=1 AND lease=%s""",
+                (self.owner,),
+            )
+
+    def peer(self):
+        queue = ImportQueue(self.db, runner=self.owner, slot=2)
+        queue.codes = self.codes
+        return queue
 
     def failed(self):
         with self.db.cursor() as cur:
@@ -141,7 +169,8 @@ class ImportQueue:
                     (SELECT count(*) FROM coverage WHERE retry_at IS NOT NULL) AS scheduled,
                     (SELECT count(*) FROM gm_import_queue WHERE state IN ('review','timeout') AND retry_at IS NULL) AS review,
                     (SELECT count(*) FROM gm_videos WHERE kind='video' AND btrim(file_id)<>'') AS files,
-                    (SELECT code FROM gm_import_queue WHERE state='running' LIMIT 1) AS active
+                    (SELECT string_agg(coalesce(slot::text,'?')||' → '||code, ', ' ORDER BY slot)
+                      FROM gm_import_queue WHERE state='running') AS active
                     FROM gm_import_control WHERE id=1"""
             )
             return cur.fetchone()
@@ -160,14 +189,22 @@ class ImportQueue:
             scope = (not self.codes, self.codes)
             cur.execute(
                 """SELECT code FROM gm_import_queue WHERE
-                         (state IN ('pending','running') OR
+                         (state='pending' OR (state='running' AND runner IS DISTINCT FROM %s) OR
                           (state IN ('review','timeout') AND retry_at<=now()))
                          AND (%s OR code=ANY(%s))
                          ORDER BY (state='running') DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
-                scope,
+                (self.owner, *scope),
             )
             row = cur.fetchone()
             if not row:
+                cur.execute(
+                    """SELECT 1 FROM gm_import_queue WHERE state='running'
+                    AND runner=%s LIMIT 1""",
+                    (self.owner,),
+                )
+                if cur.fetchone():
+                    self.idle = 3
+                    return None
                 # Check again for new titles and stale 'done' flags before ending.
                 added = self.reconcile(cur)
                 cur.execute(
@@ -191,14 +228,14 @@ class ImportQueue:
                     reason = "Navbatdagi barcha kodlar tekshirildi"
                 cur.execute(
                     """UPDATE gm_import_control SET enabled=%s,reason=%s,
-                    expires=now(),lease='' WHERE id=1""",
+                    expires=now()+interval '3 minutes' WHERE id=1""",
                     (bool(self.idle), reason),
                 )
                 return None
             cur.execute(
-                """UPDATE gm_import_queue SET state='running',retry_at=NULL,attempts=attempts+1,updated=now()
+                """UPDATE gm_import_queue SET state='running',runner=%s,slot=%s,retry_at=NULL,attempts=attempts+1,updated=now()
                           WHERE code=%s""",
-                (row["code"],),
+                (self.owner, self.slot, row["code"]),
             )
             return row["code"]
 
@@ -258,8 +295,9 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_queue SET completed_parts=array_append(completed_parts,%s)
                 WHERE code=%s AND NOT (%s=ANY(completed_parts)) AND state='running'
+                AND runner=%s AND slot=%s
                 AND EXISTS(SELECT FROM gm_import_control WHERE id=1 AND lease=%s)""",
-                (episode, code, episode, self.owner),
+                (episode, code, episode, self.owner, self.slot, self.owner),
             )
 
     def finish(self, code, state, reason="", wait=0, stop=False, notice=""):
@@ -274,16 +312,28 @@ class ImportQueue:
                 if not cur.fetchone():
                     state, reason = "review", "Video yoki qism bazada tasdiqlanmadi"
             cur.execute(
-                """UPDATE gm_import_control SET expires=now(),lease='',
+                """UPDATE gm_import_control SET expires=now()+interval '3 minutes',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
               notice_kind=coalesce(nullif(%s,''),notice_kind),
               notice_due=CASE WHEN %s<>'' THEN now() ELSE notice_due END,
-              enabled=enabled AND NOT %s,reason=CASE WHEN wait_until>now() THEN reason ELSE %s END WHERE id=1 AND lease=%s RETURNING id""",
-                (wait, notice, notice, stop, reason, self.owner),
+              enabled=enabled AND NOT %s,reason=CASE WHEN wait_until>now() THEN reason ELSE %s END WHERE id=1 AND lease=%s
+              AND EXISTS (SELECT FROM gm_import_queue WHERE code=%s AND state='running'
+                          AND runner=%s AND slot=%s) RETURNING id""",
+                (
+                    wait,
+                    notice,
+                    notice,
+                    stop,
+                    reason,
+                    self.owner,
+                    code,
+                    self.owner,
+                    self.slot,
+                ),
             )
             if cur.fetchone():
                 cur.execute(
-                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),
+                    """UPDATE gm_import_queue SET state=%s,reason=%s,updated=now(),slot=NULL,runner=NULL,
                           retry_at=CASE WHEN %s THEN now()+CASE
                               WHEN attempts<=1 THEN interval '1 hour'
                               WHEN attempts=2 THEN interval '6 hours'

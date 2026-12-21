@@ -2,11 +2,11 @@ import os
 import re
 import urllib.error
 
-from access import Staff, owner_id, ready
+from access import Staff, owner_id, ready, secondary
 from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
 from import_queue import ImportQueue, embedded
-from media_import import QUALITY, SOURCE, video_quality
+from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
 from video_intake import PROMPTS, QUESTION, finish, inspect_video, intake, quality_name
 
@@ -320,8 +320,9 @@ def handle(db, msg, admin, api, action=""):
             action = "stats"
         if action == "accounts":
             linked = "Ulangan" if ready(db, staff) else "QR orqali ulash kerak"
+            other = secondary(db, staff)
             return say(
-                f"👑 Owner · {staff.owner}\n📝 Admin · {staff.admin or '—'}\n📥 Manba · {SOURCE}\nTelegram · {linked}\n\nUlash uchun kompyuterda ImportSetup.cmd faylini oching. Faqat admin hisobini ulang.",
+                f"👑 Owner · {staff.owner}\n📝 Admin · {staff.admin or '—'}\n📥 Manba · {SOURCE}\nTelegram · {linked}\nIkkinchi import hisobi · {other.admin if other else 'Ulanmagan'}\n\nBirinchi hisob uchun ImportSetup.cmd, ikkinchisi uchun ImportSecond.cmd faylini oching.",
                 [panel_button(True), HOME],
             )
         if action == "stats":
@@ -400,13 +401,18 @@ def handle(db, msg, admin, api, action=""):
         if op == "start" and not missing and callable(db.wake_import):
             db.wake_import()
         state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
-        note = f"Import admin hisobidan {SOURCE} ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
+        other = secondary(db, staff)
+        note = (
+            "Har bir hisob alohida kod oladi. Kutish muddati ikkala hisob uchun umumiy."
+            if other
+            else f"Import admin hisobidan {SOURCE} ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
+        )
         if missing:
             state = "Sozlanmagan"
             note = "Admin Telegram’ini ulash uchun kompyuterda ImportSetup.cmd faylini oching. QR kodni admin telefonidan skanerlang. Parolni chatga yozmang."
         return say(
-            f"📥 Import · {state}\n{SOURCE} → admin {staff.admin or '—'}\n"
-            f"Navbatda — {stats['pending']}\nJoriy kod — {stats['active'] or '—'}\n"
+            f"📥 Import · {state}\n{SOURCE}\n1-hisob · {staff.admin or '—'}\n2-hisob · {other.admin if other else 'Ulanmagan'}\n"
+            f"Navbatda — {stats['pending']}\nHisob → kod — {stats['active'] or '—'}\n"
             f"Yakunlandi — {stats['done']}\nTekshirish kerak — {stats['review']}\n"
             f"Bo‘sh kodlar — {stats.get('empty', '—')}\nQismi yetishmaydi — {stats.get('partial', '—')}\n"
             f"Qayta so‘raladi — {stats.get('scheduled', '—')}\n"
@@ -438,6 +444,38 @@ def handle(db, msg, admin, api, action=""):
         or kind
     ):
         if not editor:
+            if (
+                kind == "video"
+                and msg.get("forward_origin")
+                and not msg.get("has_protected_content")
+            ):
+                # The optional account can forward videos only for its assigned job.
+                rows = db.read(
+                    """SELECT q.code FROM gm_import_secondary s
+                     JOIN gm_import_control c ON c.id=1
+                     JOIN gm_import_queue q ON q.runner=c.lease AND q.slot=2
+                     WHERE s.owner_id=%s AND s.admin_id=%s AND q.state='running'
+                     AND c.expires>now()""",
+                    (staff.owner, chat),
+                )
+                if rows:
+                    video = msg["video"]
+                    try:
+                        key = parse_video(
+                            msg.get("caption", ""),
+                            video.get("height"),
+                            db.get,
+                            width=video.get("width"),
+                            filename=video.get("file_name"),
+                            by_title=db.code_for_title,
+                        )
+                    except ValueError:
+                        key = None
+                    if key and key.code == rows[0]["code"]:
+                        db.attach_video(
+                            key.code, key.episode, key.quality, video["file_id"]
+                        )
+                        return
             return say("🔒 Bu bo‘lim faqat admin uchun.")
         if action == "bindhelp":
             return say(

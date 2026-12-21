@@ -36,6 +36,13 @@ Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×
 
 Owner `/import gaps` orqali videosi yoki katalogda ko‘rsatilgan qismi yetishmayotgan kodlarni ko‘radi. Import boshlanganida va navbat oxirida Neon’dagi video ID’lari tekshiriladi. Video topilmagan kodlar navbatga qaytadi. Birinchi muvaffaqiyatsiz urinishdan keyin bir soat, ikkinchisidan keyin olti soat, keyingilarida bir kun kutiladi. Telegram uzatishni taqiqlasa, import to‘xtaydi va owner tekshiruvi kerak. Manbada yo‘q videoni admin qo‘lda biriktirishi mumkin.
 
+## Ikkinchi import hisobi
+
+1. Owner importni to‘xtatadi. Mahalliy `.env` ichiga `IMPORT_SECOND_ID` sifatida ikkinchi Telegram hisobining raqamli ID’sini kiriting. U owner va birinchi admindan farq qilishi kerak.
+2. `ImportSecond.cmd` ni oching. Ikkinchi hisob telefonidan QR’ni tasdiqlang. Render shu akkaunt nomidan Telegram’ga ulanish imkoniyatiga ega bo‘ladi. Yangi sessiya birinchisidan alohida shifrlanadi. Ikkinchi hisobga botdagi boshqaruv huquqlari berilmaydi.
+3. `/import` menyusida ikkala hisobni tekshirib, **Boshlash** tugmasini bosing. Bitta kodga tegishli barcha qismlar va sifatlarni bir hisob qayta ishlaydi. Masalan, 257 va 258 band bo‘lsa, bo‘shagan hisob 259 ni oladi. Ish uzilsa, keyingi ishga tushishda tugallanmagan kod qayta tekshiriladi.
+4. Manbaga so‘rov oralig‘i va kutish muddati ikkala hisob uchun umumiy. Hisoblar mavjud javoblarni qayta ishlash va videoni uzatishni parallel bajaradi. Import to‘xtaganda dastur Telegram ulanishlarini yopadi. Mavjud Telegram sessiyalari saqlanadi.
+
 ## Mini App
 
 Bosh sahifada videoli filmlar va seriallar birga chiqadi. Telefonda ikki ustun bor. Pastga tushganda navbatdagi 24 ta nom yuklanadi. «Kod ↓» tugmasi tartibni o‘zgartiradi.

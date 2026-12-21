@@ -1,8 +1,11 @@
-"""Run one authorized Telegram import at a time. Never download media."""
+"""Import distinct codes using paired accounts and one shared source limit."""
 
+import asyncio
 import os
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from itertools import batched
 
@@ -10,7 +13,7 @@ from telethon import errors
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
-from access import credentials
+from access import credentials, secondary
 from catalog import Store, valid_code
 from import_notice import import_state
 from import_queue import ImportQueue, Paused
@@ -265,25 +268,22 @@ class Importer:
                     self.fetch(video, option, film, episode, q, have)
 
 
-def loop(importer, api=None):
+def loop(importer, stopping=None):
     queue = importer.queue
     failures = 0
-    embedded = os.getenv("IMPORT_EMBEDDED") == "1"
-    while True:
-        if api and not embedded:
-            state = import_state(importer.db, api)
-            if state.get("tick") or state["delay"]:
-                time.sleep(state.get("tick") or state["delay"])
-                continue
+    while not stopping or not stopping.is_set():
         code = queue.claim()
         if not code:
             if queue.idle:
-                time.sleep(queue.idle)
+                if stopping:
+                    stopping.wait(queue.idle)
+                else:
+                    time.sleep(queue.idle)
                 continue
             status = queue.control("status")
-            if embedded and (not status["enabled"] or status["delay"]):
+            if not status["enabled"] or status["delay"]:
                 return
-            time.sleep(status["delay"] or 20)
+            time.sleep(3)
             continue
         try:
             state, reason = importer.run_code(code)
@@ -329,27 +329,23 @@ def loop(importer, api=None):
             print(code, recorded, flush=True)
 
 
-def main():
-    # An explicit server-side list bounds what an admin may put in the queue.
-    scope = os.environ["IMPORT_CODES"].strip()
-    codes = set() if scope == "all" else {x.strip() for x in scope.split(",")}
-    if not all(valid_code(code) for code in codes):
-        raise SystemExit("IMPORT_CODES noto‘g‘ri.")
-    db = Store()
-    api_id, api_hash, session = credentials(db, db.staff)
-    client = TelegramClient(
-        StringSession(session),
-        api_id,
-        api_hash,
-        receive_updates=False,
-        flood_sleep_threshold=0,
-    )
-    client.connect()
+def run_account(queue, account, login, me, stopping):
+    # Telethon sync clients must each own their thread's event loop.
+    event_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(event_loop)
+    client = None
     try:
-        if not client.is_user_authorized() or client.get_me().id != db.staff.admin:
-            raise SystemExit("Admin sessiyasini tekshiring.")
-        api = Telegram(os.environ["BOT_TOKEN"])
-        me = api("getMe")
+        api_id, api_hash, session = login
+        client = TelegramClient(
+            StringSession(session),
+            api_id,
+            api_hash,
+            receive_updates=False,
+            flood_sleep_threshold=0,
+        )
+        client.connect()
+        if not client.is_user_authorized() or client.get_me().id != account.admin:
+            raise RuntimeError("Import sessiyasini tekshiring.")
         source = client.get_entity(SOURCE)
         target = client.get_entity("@" + me["username"])
         if (
@@ -359,12 +355,61 @@ def main():
             or target.id != me["id"]
             or getattr(source, "noforwards", False)
         ):
-            raise SystemExit("Telegram manbasi yoki botni tekshiring.")
-        queue = ImportQueue(db)
-        print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
-        loop(Importer(client, source, target, db, queue), api)
+            raise RuntimeError("Telegram manbasi yoki botni tekshiring.")
+        loop(Importer(client, source, target, queue.db, queue), stopping)
     finally:
-        client.disconnect()
+        try:
+            if client and client.is_connected():
+                client.disconnect()
+        finally:
+            event_loop.close()
+            asyncio.set_event_loop(None)
+
+
+def run_accounts(queue, api):
+    db = queue.db
+    accounts = [(queue, db.staff, credentials(db, db.staff))]
+    other = secondary(db, db.staff)
+    if other:
+        accounts.append((queue.peer(), other, credentials(db, other, second=True)))
+    me = api("getMe")
+    stopping = threading.Event()
+    with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+        jobs = [
+            pool.submit(run_account, *account, me, stopping) for account in accounts
+        ]
+        try:
+            for job in as_completed(jobs):
+                job.result()
+        finally:
+            stopping.set()
+
+
+def main():
+    scope = os.environ["IMPORT_CODES"].strip()
+    codes = set() if scope == "all" else {x.strip() for x in scope.split(",")}
+    if not all(valid_code(code) for code in codes):
+        raise SystemExit("IMPORT_CODES noto‘g‘ri.")
+    db = Store()
+    api = Telegram(os.environ["BOT_TOKEN"])
+    embedded = os.getenv("IMPORT_EMBEDDED") == "1"
+    while True:
+        if not embedded:
+            state = import_state(db, api)
+            if not state["enabled"] or state["delay"] or state.get("tick"):
+                time.sleep(state.get("tick") or state["delay"] or 20)
+                continue
+        queue = ImportQueue(db)
+        if not queue.reserve():
+            time.sleep(5)
+        else:
+            try:
+                print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
+                run_accounts(queue, api)
+            finally:
+                queue.release()
+        if embedded:
+            return
 
 
 if __name__ == "__main__":
