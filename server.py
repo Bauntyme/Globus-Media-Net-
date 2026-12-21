@@ -17,6 +17,7 @@ from bot import deliver, dispatch, parts, run
 from broadcast import deliver_one
 from catalog import GENRE_NAMES, ROOT, Store, valid_code
 from genres import update_top
+from import_notice import import_state
 from import_queue import ImportQueue, embedded
 from sync_catalog import enrich
 from telegram_api import Telegram, configure
@@ -320,7 +321,7 @@ async def distribute(db, api, wake):
             await asyncio.sleep(10)
 
 
-async def supervise_import(db, wake=None):
+async def supervise_import(db, api, wake=None):
     """Run the importer within the existing Render Web Service, only on admin start."""
     queue = ImportQueue(db)
     while True:
@@ -328,16 +329,12 @@ async def supervise_import(db, wake=None):
         try:
             if wake:
                 wake.clear()
-            state = await asyncio.to_thread(
-                db.read,
-                """SELECT enabled, ceil(extract(epoch FROM wait_until-now()))::bigint AS delay
-                           FROM gm_import_control WHERE id=1""",
-            )
-            if state and state[0]["enabled"]:
-                if state[0]["delay"] > 0:
-                    # Do not hold an admin connection open during long source waits.
-                    await asyncio.sleep(state[0]["delay"])
-                    continue
+            state = await asyncio.to_thread(import_state, db, api)
+            delay = state.get("tick") or (state["delay"] if state["enabled"] else 0)
+            if delay:
+                await asyncio.sleep(delay)
+                continue
+            if state["enabled"]:
                 process = await asyncio.create_subprocess_exec(
                     sys.executable,
                     "-u",
@@ -351,6 +348,8 @@ async def supervise_import(db, wake=None):
                 )
                 if await process.wait():
                     await asyncio.to_thread(queue.failed)
+                else:
+                    continue
             elif wake:
                 await wake.wait()
                 continue
@@ -409,7 +408,7 @@ async def serve():
                 allowed_updates=["message", "callback_query"],
             )
             if embedded():
-                worker = asyncio.create_task(supervise_import(db, import_event))
+                worker = asyncio.create_task(supervise_import(db, api, import_event))
             try:
                 await asyncio.Event().wait()
             finally:
@@ -425,7 +424,7 @@ async def serve():
     loop = asyncio.get_running_loop()
     work = loop.run_in_executor(ThreadPoolExecutor(max_workers=1), run, db, api)
     if embedded():
-        worker = asyncio.create_task(supervise_import(db, import_event))
+        worker = asyncio.create_task(supervise_import(db, api, import_event))
     try:
         if process:
             while not work.done():

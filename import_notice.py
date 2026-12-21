@@ -1,0 +1,118 @@
+"""One private countdown per import restriction, persisted across deployments."""
+
+import json
+from datetime import timedelta, timezone
+from urllib.error import HTTPError
+
+from telegram_api import button
+
+TASHKENT = timezone(timedelta(hours=5))
+
+
+def notice_text(row):
+    if row["notice_kind"] == "blocked":
+        return (
+            "⛔ Avto yuklash cheklovda\n\nTelegram cheklov muddatini ko‘rsatmadi. "
+            "Import to‘xtatildi. Qayta boshlashdan oldin cheklovni tekshiring."
+        )
+    remaining = row["delay"]
+    if not remaining:
+        return "✅ Avto yuklash uchun kutish muddati tugadi.\n" + (
+            "Navbat avtomatik davom etadi." if row["enabled"] else "Import o‘chirilgan."
+        )
+    source = "@Zakirovs_ai" if row["notice_kind"] == "source" else "Telegram"
+    hours, tail = divmod(remaining, 3600)
+    minutes, seconds = divmod(tail, 60)
+    duration = (
+        f"{hours} soat " if hours else ""
+    ) + f"{minutes} daqiqa {seconds} soniya"
+    end = row["wait_until"].astimezone(TASHKENT)
+    state = (
+        "Vaqt tugagach avtomatik davom etadi."
+        if row["enabled"]
+        else "Import o‘chirilgan."
+    )
+    return (
+        f"⏳ Avto yuklash cheklovda\n\nManba · {source}\n"
+        f"Qoldi · {duration}\nKutish tugaydi · {end:%d.%m %H:%M:%S} (Toshkent)\n\n{state}"
+    )
+
+
+def import_state(db, api):
+    """Check the DB clock only. Reserve delivery before doing network I/O."""
+    owner = db.staff.owner
+    with db.cursor() as cur:
+        cur.execute("""SELECT enabled, notice_kind, notice_owner, notice_message, wait_until,
+            greatest(0,ceil(extract(epoch FROM wait_until-now())))::bigint AS delay,
+            greatest(0,ceil(extract(epoch FROM notice_due-now())))::bigint AS due
+            FROM gm_import_control WHERE id=1""")
+        row = cur.fetchone()
+        if not row["notice_kind"]:
+            return row
+        if row["due"]:
+            # A delayed notification must not extend the actual restriction.
+            row["tick"] = (
+                min(row["due"], row["delay"]) if row["enabled"] else row["due"]
+            )
+            return row
+        cur.execute(
+            """UPDATE gm_import_control SET notice_due=now()+interval '60 seconds'
+            WHERE id=1 AND notice_due<=now() AND notice_kind=%s AND wait_until=%s
+            RETURNING notice_due""",
+            (row["notice_kind"], row["wait_until"]),
+        )
+        reservation = cur.fetchone()
+        if not reservation:
+            row["tick"] = 5
+            return row
+
+    message = row["notice_message"] if row["notice_owner"] == owner else None
+    delay = row["delay"]
+    done = not delay or row["notice_kind"] == "blocked"
+    tick = min(60, delay)
+    payload = {
+        "chat_id": owner,
+        "text": notice_text(row),
+        "reply_markup": {
+            "inline_keyboard": [[button("🔎", "Import holati", "import:status")]]
+        },
+    }
+    try:
+        if message:
+            api("editMessageText", message_id=message, **payload)
+        elif message is None:
+            message = api("sendMessage", **payload)["message_id"]
+    except HTTPError as error:
+        if error.code == 429:
+            try:
+                tick = max(1, int(json.load(error)["parameters"]["retry_after"]))
+            except (ValueError, KeyError, TypeError):
+                tick = 60
+        elif error.code in (400, 403):
+            # Respect a deleted message or a blocked bot. Do not send replacements.
+            message = 0
+        else:
+            tick = 30
+    except Exception as exc:  # noqa: BLE001 - an alert must never stop the importer
+        print("Import xabari yuborilmadi", type(exc).__name__, flush=True)
+        tick = 30
+
+    with db.cursor() as cur:
+        cur.execute(
+            """UPDATE gm_import_control SET
+            reason=CASE WHEN wait_until<=now() AND notice_kind IN ('source','telegram') THEN '' ELSE reason END,
+            notice_kind=%s,notice_owner=%s,
+            notice_message=%s,notice_due=now()+%s*interval '1 second'
+            WHERE id=1 AND notice_due=%s AND wait_until=%s""",
+            (
+                "" if done else row["notice_kind"],
+                None if done else owner,
+                None if done else message,
+                tick,
+                reservation["notice_due"],
+                row["wait_until"],
+            ),
+        )
+    if not done:
+        row["tick"] = min(tick, delay)
+    return row

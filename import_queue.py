@@ -23,8 +23,15 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
 );
 ALTER TABLE gm_import_control
     ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
-    ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 20;
+    ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 20,
+    ADD COLUMN IF NOT EXISTS notice_kind text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS notice_owner bigint,
+    ADD COLUMN IF NOT EXISTS notice_message bigint,
+    ADD COLUMN IF NOT EXISTS notice_due timestamptz NOT NULL DEFAULT now();
 INSERT INTO gm_import_control(id) VALUES (1) ON CONFLICT DO NOTHING;
+UPDATE gm_import_control SET notice_kind=CASE WHEN reason LIKE 'Manba cheklovi%' THEN 'source' ELSE 'telegram' END
+WHERE enabled AND wait_until>now() AND notice_kind='' AND
+(reason LIKE 'Manba cheklovi%' OR reason='Telegram kutish vaqti');
 CREATE TABLE IF NOT EXISTS gm_import_queue (
     code text PRIMARY KEY REFERENCES gm_films(code) ON DELETE CASCADE,
     state text NOT NULL DEFAULT 'pending',
@@ -150,6 +157,8 @@ class ImportQueue:
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET
+              notice_kind=CASE WHEN enabled THEN 'source' ELSE notice_kind END,
+              notice_due=now(),
               request_gap=CASE WHEN wait_until>now() THEN request_gap ELSE least(120,request_gap*2) END,
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
               reason='Manba cheklovi · kutish muddati tugagach davom etadi' WHERE id=1""",
@@ -171,13 +180,15 @@ class ImportQueue:
                 (episode, code, episode, self.owner),
             )
 
-    def finish(self, code, state, reason="", wait=0, stop=False):
+    def finish(self, code, state, reason="", wait=0, stop=False, notice=""):
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now(),lease='',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
+              notice_kind=coalesce(nullif(%s,''),notice_kind),
+              notice_due=CASE WHEN %s<>'' THEN now() ELSE notice_due END,
               enabled=enabled AND NOT %s,reason=CASE WHEN wait_until>now() THEN reason ELSE %s END WHERE id=1 AND lease=%s RETURNING id""",
-                (wait, stop, reason, self.owner),
+                (wait, notice, notice, stop, reason, self.owner),
             )
             if cur.fetchone():
                 cur.execute(

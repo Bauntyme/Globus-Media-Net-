@@ -12,6 +12,7 @@ from telethon.sync import TelegramClient
 
 from access import credentials
 from catalog import Store, valid_code
+from import_notice import import_state
 from import_queue import ImportQueue, Paused
 from media_import import PART, SOURCE, VideoKey
 from source_limits import SourceCooldown, check_replies, click_checked
@@ -264,16 +265,20 @@ class Importer:
                     self.fetch(video, option, film, episode, q, have)
 
 
-def loop(importer):
+def loop(importer, api=None):
     queue = importer.queue
     failures = 0
+    embedded = os.getenv("IMPORT_EMBEDDED") == "1"
     while True:
+        if api and not embedded:
+            state = import_state(importer.db, api)
+            if state.get("tick") or state["delay"]:
+                time.sleep(state.get("tick") or state["delay"])
+                continue
         code = queue.claim()
         if not code:
             status = queue.control("status")
-            if os.getenv("IMPORT_EMBEDDED") == "1" and (
-                not status["enabled"] or status["delay"] >= 60
-            ):
+            if embedded and (not status["enabled"] or status["delay"]):
                 return
             time.sleep(status["delay"] or 20)
             continue
@@ -289,7 +294,13 @@ def loop(importer):
             failures = 0
             continue
         except errors.FloodWaitError as exc:
-            queue.finish(code, "pending", "Telegram kutish vaqti", wait=exc.seconds + 3)
+            queue.finish(
+                code,
+                "pending",
+                "Telegram kutish vaqti",
+                wait=exc.seconds + 3,
+                notice="telegram",
+            )
             importer.history = None
             continue
         except (
@@ -297,7 +308,9 @@ def loop(importer):
             errors.ChatWriteForbiddenError,
             errors.PeerFloodError,
         ):
-            queue.finish(code, "review", "Telegram cheklovi", stop=True)
+            queue.finish(
+                code, "review", "Telegram cheklovi", stop=True, notice="blocked"
+            )
             continue
         except (OSError, RuntimeError, errors.RPCError) as exc:
             failures += 1
@@ -328,7 +341,8 @@ def main():
     try:
         if not client.is_user_authorized() or client.get_me().id != db.staff.admin:
             raise SystemExit("Admin sessiyasini tekshiring.")
-        me = Telegram(os.environ["BOT_TOKEN"])("getMe")
+        api = Telegram(os.environ["BOT_TOKEN"])
+        me = api("getMe")
         source = client.get_entity(SOURCE)
         target = client.get_entity("@" + me["username"])
         if (
@@ -341,7 +355,7 @@ def main():
             raise SystemExit("Telegram manbasi yoki botni tekshiring.")
         queue = ImportQueue(db)
         print("Navbatga qo‘shildi", queue.seed(codes), flush=True)
-        loop(Importer(client, source, target, db, queue))
+        loop(Importer(client, source, target, db, queue), api)
     finally:
         client.disconnect()
 
