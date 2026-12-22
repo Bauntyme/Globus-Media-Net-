@@ -655,6 +655,76 @@ def run_accounts(queue, api):
             stopping.set()
 
 
+def snapshot_once(db):
+    from psycopg2.extras import Json
+
+    with db.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS gm_source_snapshot(account bigint PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
+        )
+    if db.read("SELECT 1 FROM gm_source_snapshot LIMIT 1"):
+        return
+    targets = [(db.staff, False)]
+    sec = secondary(db, db.staff)
+    if sec:
+        targets.append((sec, True))
+    for account, is_sec in targets:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        client = None
+        items = []
+        err = None
+        try:
+            api_id, api_hash, session = credentials(db, account, second=is_sec)
+            client = TelegramClient(
+                StringSession(session),
+                api_id,
+                api_hash,
+                receive_updates=False,
+                flood_sleep_threshold=0,
+            )
+            client.connect()
+            src = client.get_entity(SOURCE)
+            for m in client.iter_messages(src, limit=120):
+                btns = [
+                    [
+                        {
+                            "text": b.text,
+                            "data": bool(b.data),
+                        }
+                        for b in row
+                    ]
+                    for row in (m.buttons or [])
+                ]
+                f = getattr(m, "file", None)
+                items.append(
+                    {
+                        "id": m.id,
+                        "out": bool(m.out),
+                        "reply_to": getattr(m, "reply_to_msg_id", None),
+                        "photo": bool(m.photo),
+                        "video": bool(m.video),
+                        "doc": bool(m.document),
+                        "noforwards": bool(m.noforwards),
+                        "text": (m.raw_text or "")[:300],
+                        "buttons": btns,
+                        "file_name": getattr(f, "name", None) if f else None,
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001 - diagnostic snapshot
+            err = f"{type(exc).__name__}: {exc}"
+        finally:
+            if client and client.is_connected():
+                client.disconnect()
+            loop.close()
+            asyncio.set_event_loop(None)
+        with db.cursor() as cur:
+            cur.execute(
+                "INSERT INTO gm_source_snapshot(account, data) VALUES (%s, %s) ON CONFLICT (account) DO NOTHING",
+                (account.admin, Json({"error": err, "msgs": items})),
+            )
+
+
 def main():
     scope = os.environ["IMPORT_CODES"].strip()
     codes = set() if scope == "all" else {x.strip() for x in scope.split(",")}

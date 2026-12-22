@@ -394,6 +394,11 @@ async def serve():
             await asyncio.sleep(3600)
 
     chart_task = asyncio.create_task(refresh_top())
+    snap_task = None
+    if os.getenv("RENDER"):
+        from import_worker import snapshot_once
+
+        snap_task = asyncio.create_task(asyncio.to_thread(snapshot_once, db))
     loop = asyncio.get_running_loop()
     cast_event = asyncio.Event()
     import_event = asyncio.Event()
@@ -419,6 +424,8 @@ async def serve():
             try:
                 await asyncio.Event().wait()
             finally:
+                if snap_task:
+                    snap_task.cancel()
                 chart_task.cancel()
                 cast_task.cancel()
                 if worker:
