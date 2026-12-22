@@ -19,7 +19,13 @@ from media_import import (
     parse_video,
     source_title,
 )
-from source_limits import SourceCooldown, check_replies, click_checked
+from source_limits import (
+    PREPARING,
+    FilePreparing,
+    SourceCooldown,
+    check_replies,
+    click_checked,
+)
 
 
 def message_key(msg, lookup, by_title=None):
@@ -109,31 +115,44 @@ class UnmatchedReply(RuntimeError):
     """The source replied but did not provide the requested item."""
 
 
-class FilePreparing(RuntimeError):
+class SourceDeleted(RuntimeError):
     pass
 
 
+DELETED = re.compile(
+    r"bu kino o['‘’ʻ]?chirilgan|фильм удал[её]н|kino topilmadi|фильм не найден",
+    re.IGNORECASE,
+)
+
+
 def preparing(message):
+    return bool(PREPARING.search(message.raw_text or ""))
+
+
+def deleted(message):
     return bool(
-        re.search(
-            r"файл е[щш][её] готовится|fayl (?:hali )?tayyorlanmoqda",
-            message.raw_text or "",
-            re.IGNORECASE,
-        )
+        not getattr(message, "video", False)
+        and not getattr(message, "photo", False)
+        and not getattr(message, "buttons", None)
+        and DELETED.search(message.raw_text or "")
     )
 
 
-def wait_for(client, source, after, accepts, *, edited=None):
+def wait_for(client, source, after, accepts, *, edited=None, seen=None):
     received = False
     pending = False
     for delay in (0.45, 1, 3, 7, 12):
         time.sleep(delay)
         replies = list(client.iter_messages(source, min_id=after, limit=24))
         check_replies(replies)
+        if seen is not None:
+            seen.extend(replies)
         for message in replies:
             if message.out:
                 continue
             received = True
+            if deleted(message):
+                raise SourceDeleted(message.raw_text)
             pending = pending or preparing(message)
             if not message.noforwards and accepts(message):
                 return message
@@ -141,6 +160,8 @@ def wait_for(client, source, after, accepts, *, edited=None):
             changed = client.get_messages(source, ids=edited.id)
             if changed and not changed.out and not changed.noforwards:
                 check_replies([changed])
+                if deleted(changed):
+                    raise SourceDeleted(changed.raw_text)
                 pending = pending or preparing(changed)
                 if (
                     changed.raw_text != edited.raw_text

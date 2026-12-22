@@ -18,9 +18,15 @@ URL_CODE = re.compile(
 PIXELS = re.compile(r"(?<!\d)([0-9]{2,5})\s*[pр](?![^\W_])", re.IGNORECASE)
 NAME = re.compile(r"(?im)^\W*(?:(?:kino|film|serial)\s+)?nomi\s*[:–—-]\s*([^\n#]+)")
 PART = re.compile(
-    r"(?<!\w)([0-9]+)\s*[-–—.]?\s*(?:qism|қисм|серия|bo[‘’'ʻ]?lim)\b"
-    r"|\b(?:qism(?:i)?|қисм|серия|ep(?:isode)?|s\d{1,2}e)\s*[:=#–—-]?\s*([0-9]+)\b",
+    r"(?<!\w)([0-9]+)\s*[-–—.]?\s*(?:qism|қисм|серия|seriya|bo[‘’'ʻ]?lim)\b"
+    r"|\b(?:qism(?:i)?|қисм|серия|seriya|ep(?:isode)?|s\d{1,2}e)\s*[:=#–—-]?\s*([0-9]+)\b",
     re.IGNORECASE,
+)
+TITLE_LINE = re.compile(
+    r"^\W*(?:🎬|(?:(?:kino|film|serial)\s+)?nomi\s*[:–—-])", re.IGNORECASE
+)
+PART_RANGE = re.compile(
+    r"\d+\s*[-–—]\s*\d+\s*[-–—]?\s*(?:qism|қисм|серия|seriya)", re.IGNORECASE
 )
 DESCRIPTION = re.compile(
     r"(?im)^\W*(?:tasnif|tavsif|izoh|qisqacha|(?:kino|film|serial) haqida|syujet|описание)\s*[:–—-]\s*"
@@ -97,24 +103,32 @@ def fields(caption, filename=""):
     return header, about, {resolve_code(c) for c in codes}, file_text
 
 
-def episode_number(header, file_text=""):
-    # Do not parse "Kod: 9247\nQism: 12" as episode 9247.
-    lines = (header + "\n" + file_text).splitlines()
+def _extract_part(lines):
     numbers = {int(a or b) for line in lines for a, b in PART.findall(line)}
     if (
         len(numbers) > 1
         or any(not 1 <= n <= 99999 for n in numbers)
-        or any(
-            re.search(
-                r"\d+\s*[-–—]\s*\d+\s*[-–—]?\s*qism",
-                line,
-                re.IGNORECASE,
-            )
-            for line in lines
-        )
+        or any(PART_RANGE.search(line) for line in lines)
     ):
         raise ValueError("Izohdagi qism raqami noaniq.")
     return next(iter(numbers), None)
+
+
+def _episode_source(header, file_text=""):
+    header_lines = header.splitlines()
+    body_lines = [
+        line for line in header_lines if not TITLE_LINE.match(line)
+    ] + file_text.splitlines()
+    # Ignore episode words inside the movie title when body/filename specifies one.
+    if any(PART.search(line) or PART_RANGE.search(line) for line in body_lines):
+        return _extract_part(body_lines), False
+    episode = _extract_part(header_lines)
+    return episode, episode is not None
+
+
+def episode_number(header, file_text=""):
+    # Do not parse "Kod: 9247\nQism: 12" as episode 9247.
+    return _episode_source(header, file_text)[0]
 
 
 def video_quality(text, height, width=None, filename="", *, allow_original=False):
@@ -161,14 +175,26 @@ def parse_video(caption, height, lookup, *, width=None, filename="", by_title=No
     if len(codes) != 1 or not valid_code(code := codes.pop()):
         raise ValueError("Izohdagi kino kodi noaniq.")
     quality = video_quality(text, height, width, filename, allow_original=True)
-    episode = episode_number(text, file_text)
+    episode, from_title = _episode_source(text, file_text)
     film = lookup(code)
     if not film:
         raise ValueError(f"{code} kodi katalogda topilmadi.")
+    from_own_title = (
+        from_title
+        and not (film.get("episodes") or film.get("parts"))
+        and any(int(a or b) == episode for a, b in PART.findall(film.get("title", "")))
+    )
+    if from_own_title:
+        episode = None
+    series_hint_text = (
+        "\n".join(line for line in text.splitlines() if not TITLE_LINE.match(line))
+        if from_own_title
+        else text
+    )
     if not episode and (
         film["episodes"]
         or film.get("parts")
-        or re.search(r"\b(?:serial|qism|fasl)\b", text, re.IGNORECASE)
+        or re.search(r"\b(?:serial|qism|fasl)\b", series_hint_text, re.IGNORECASE)
     ):
         raise ValueError(f"{code} uchun qism raqami kerak.")
     return VideoKey(code, episode or 1, quality)

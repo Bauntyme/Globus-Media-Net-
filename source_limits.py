@@ -23,6 +23,9 @@ UNITS = re.compile(
     re.IGNORECASE,
 )
 CLOCK = re.compile(r"(?<![\d:])(?:(\d{1,3}):)?(\d{1,2}):([0-5]\d)(?![\d:])")
+PREPARING = re.compile(
+    r"файл е[щш][её] готовится|fayl (?:hali )?tayyorlanmoqda", re.IGNORECASE
+)
 
 
 class SourceCooldown(RuntimeError):
@@ -30,6 +33,10 @@ class SourceCooldown(RuntimeError):
         self.estimated = estimated
         self.seconds = seconds
         super().__init__(f"Manba cheklovi · {seconds} soniya kuting")
+
+
+class FilePreparing(RuntimeError):
+    pass
 
 
 def warning_seconds(text, *, fallback=55 * 60):
@@ -113,3 +120,5 @@ def click_checked(button):
         seconds = warning_seconds(body)
     if seconds:
         raise SourceCooldown(seconds, not warning_seconds(body, fallback=0))
+    if isinstance(body, str) and PREPARING.search(body):
+        raise FilePreparing(body)

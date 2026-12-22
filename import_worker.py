@@ -17,12 +17,13 @@ from access import credentials, secondary
 from catalog import Store, valid_code
 from import_notice import import_state
 from import_queue import ImportQueue, Paused
-from media_import import PART, SOURCE, VideoKey
+from media_import import PART, SOURCE, VideoKey, episode_number, fields
 from source_limits import SourceCooldown, check_replies, click_checked
 from telegram_api import Telegram
 from transfer_videos import (
     FilePreparing,
     NoSourceReply,
+    SourceDeleted,
     UnmatchedReply,
     forward_batch,
     matches_card,
@@ -53,6 +54,29 @@ def range_buttons(card):
     return tabs
 
 
+def _has_episode(have, code, ep, quality):
+    if quality is None:
+        return any(k.episode == ep for k in have)
+    return VideoKey(code, ep, quality) in have
+
+
+def is_pending_button(button):
+    return any(mark in (getattr(button, "text", "") or "") for mark in ("⏳", "⌛"))
+
+
+def caption_episode(msg):
+    text = getattr(msg, "raw_text", "") or ""
+    if not text:
+        return None
+    header, _, _, file_text = fields(
+        text, getattr(getattr(msg, "file", None), "name", None) or ""
+    )
+    try:
+        return episode_number(header, file_text)
+    except ValueError:
+        return None
+
+
 def part_buttons(card, code, by_title=None, *, linked_id=None):
     # A generic prompt must be an edit of the same message or a direct reply.
     if not matches_card(card, code, by_title) and (
@@ -62,7 +86,7 @@ def part_buttons(card, code, by_title=None, *, linked_id=None):
         or card.out
         or card.noforwards
         or not re.fullmatch(
-            r"\s*📺?\s*Qismni tanlang\s*👇?\s*(?:\(🔴\s*[-–—]\s*ko['‘’ʻ]?rilganlar\))?\s*",
+            r"\s*📺?\s*(?:Qismni tanlang|Выберите серию)\s*👇?\s*(?:\(🔴\s*[-–—]\s*(?:ko['‘’ʻ]?rilganlar|просмотренные)\))?\s*",
             card.raw_text or "",
             re.IGNORECASE,
         )
@@ -74,7 +98,7 @@ def part_buttons(card, code, by_title=None, *, linked_id=None):
             if not button.data or getattr(button.button, "requires_password", False):
                 continue
             label = re.sub(r"[\ufe0f\u20e3]", "", button.text).strip(
-                " 📺🎬📥▶🔴🔹🔸✅🔢⬇"
+                " 📺🎬📥▶🔴🔹🔸✅🔢⬇⏳⌛"
             )
             match = PART.fullmatch(label)
             number = (match[1] or match[2]) if match else label
@@ -116,6 +140,39 @@ class Importer:
         self.history = None
         self.last = 0
         self.existing_parts = set()
+        self.seen_videos = {}
+
+    def _record_videos(self, messages):
+        for msg in messages:
+            msg_id = getattr(msg, "id", None)
+            if (
+                msg_id is not None
+                and getattr(msg, "video", False)
+                and not getattr(msg, "out", False)
+                and not getattr(msg, "noforwards", False)
+            ):
+                self.seen_videos[msg_id] = msg
+
+    def _harvest(self, film, have, *initial):
+        batch = []
+        seen_ids = set()
+        for msg in initial:
+            if not getattr(msg, "video", False):
+                continue
+            msg_id = getattr(msg, "id", None)
+            if msg_id is not None:
+                seen_ids.add(msg_id)
+                self.seen_videos.pop(msg_id, None)
+            batch.append(msg)
+        for msg_id in list(self.seen_videos):
+            msg = self.seen_videos.pop(msg_id)
+            if msg_id not in seen_ids:
+                batch.append(msg)
+        if not batch:
+            return set()
+        before = {k.episode for k in have}
+        self.store(batch, film, have)
+        return {k.episode for k in have} - before
 
     def store(self, videos, film, have):
         new = {}
@@ -140,6 +197,7 @@ class Importer:
         messages = {first.id: first}
         quiet = 0
         cursor = after
+        patience = 6 if (film["episodes"] or film.get("parts")) else 2
         for _ in range(500):
             time.sleep(0.85)
             before = len(messages)
@@ -155,10 +213,10 @@ class Importer:
             if len(messages) >= 10:
                 self.store(messages.values(), film, have)
                 messages.clear()
-            if quiet >= 2:
+            if quiet >= patience:
                 break
         self.store(messages.values(), film, have)
-        if quiet < 2:
+        if quiet < patience:
             return "review", "Javoblar hali tugamagan"
         return self.complete(film, have) if check_complete else None
 
@@ -176,6 +234,7 @@ class Importer:
         return "done", ""
 
     def run_code(self, code, *, fresh=False):
+        self.seen_videos.clear()
         self.db.invalidate(code)
         film = self.db.get(code)
         if not film or film["code"] != code:
@@ -277,6 +336,7 @@ class Importer:
         self.queue.pace(button=True)
         latest = self.client.get_messages(self.source, limit=24)
         check_replies(latest)
+        self._record_videos(latest)
         # The source can edit the keyboard immediately after delivering a video.
         # Reuse the history read above to pick up rotated callback data.
         menu_id = getattr(card, "id", None)
@@ -289,10 +349,31 @@ class Importer:
                 if episode not in updated:
                     raise errors.DataInvalidError(request=None)
                 card, button = current, updated[episode]
+            else:
+                old_tabs = range_buttons(card)
+                tab_range = next((r for r, b in old_tabs.items() if b is button), None)
+                if tab_range:
+                    fresh_tab = range_buttons(current).get(tab_range)
+                    if fresh_tab:
+                        card, button = current, fresh_tab
+                elif next_page(card) is button:
+                    fresh_next = next_page(current)
+                    if fresh_next:
+                        card, button = current, fresh_next
         latest = latest[0]
         self.queue.check(code)
         click_checked(button)
-        return wait_for(self.client, self.source, latest.id, matches, edited=card)
+        collected = []
+        result = wait_for(
+            self.client,
+            self.source,
+            latest.id,
+            matches,
+            edited=card,
+            seen=collected,
+        )
+        self._record_videos(collected)
+        return result
 
     def fetch_quality(self, card, button, film, quality, have):
         # Some series expose the quality first, then the episode keyboard.
@@ -350,12 +431,22 @@ class Importer:
             buttons = entries(current)
         return current, buttons
 
+    def _mark_gained(self, code, quality, gained):
+        if quality is None:
+            for ep in sorted(gained):
+                self.queue.mark_part(code, ep)
+
     def series(self, card, film, have, quality=None, *, linked_id=None):
         code = film["code"]
         completed = self.queue.completed(code) if have and quality is None else set()
         seen = set()
         visited = set()
         mismatches = 0
+        total_mismatches = 0
+        pending_streak = 0
+        skip_pending = False
+        made_progress = False
+        stop_pending = False
         while True:
             parts = part_buttons(card, code, self.by_title, linked_id=linked_id)
             if not parts.keys() - seen:
@@ -370,37 +461,77 @@ class Importer:
             self.queue.remember_page(code, self.last)
             for ep in sorted(parts.keys() - seen):
                 seen.add(ep)
-                if ep in self.existing_parts or (
-                    quality is None and any(k.episode == ep for k in have)
-                ):
-                    continue
-                if quality is not None and VideoKey(code, ep, quality) in have:
+                gained = self._harvest(film, have)
+                if gained:
+                    made_progress = True
+                    self._mark_gained(code, quality, gained)
+                if ep in self.existing_parts or _has_episode(have, code, ep, quality):
                     continue
                 if ep in completed and any(key.episode == ep for key in have):
                     continue
+                pending_btn = is_pending_button(parts[ep])
+                if skip_pending and pending_btn:
+                    continue
+                before_eps = {k.episode for k in have}
                 try:
                     try:
                         self.fetch(card, parts[ep], film, ep, quality, have)
                     except errors.DataInvalidError:
                         refreshed = self.refresh_episode(card, code, ep)
-                        if not refreshed:
-                            raise
+                        if not refreshed or ep not in refreshed[1]:
+                            raise errors.DataInvalidError(request=None)
                         card, updated = refreshed
                         parts.update(updated)
                         self.fetch(card, updated[ep], film, ep, quality, have)
                 except FilePreparing:
-                    # A known unavailable episode should not block later ones.
+                    extra = self._harvest(film, have)
+                    if extra:
+                        made_progress = True
+                        self._mark_gained(code, quality, extra)
+                    if _has_episode(have, code, ep, quality):
+                        mismatches = 0
+                        pending_streak = 0
+                        continue
+                    pending_streak += 1
+                    limit = 3 if pending_btn else 5
+                    if pending_streak >= limit:
+                        skip_pending = True
+                        has_ready_left = pending_btn and any(
+                            rem not in seen
+                            and rem not in self.existing_parts
+                            and not is_pending_button(parts[rem])
+                            for rem in parts
+                        )
+                        if not has_ready_left:
+                            stop_pending = True
+                            break
                     continue
                 except UnmatchedReply:
+                    extra = self._harvest(film, have)
+                    if extra:
+                        made_progress = True
+                        self._mark_gained(code, quality, extra)
+                    if _has_episode(have, code, ep, quality):
+                        mismatches = 0
+                        pending_streak = 0
+                        continue
                     mismatches += 1
-                    if mismatches >= 3:
+                    total_mismatches += 1
+                    if mismatches >= 3 or total_mismatches >= 5:
                         raise
                     continue
                 mismatches = 0
-                if not any(key.episode == ep for key in have):
+                pending_streak = 0
+                gained = {k.episode for k in have} - before_eps
+                if gained:
+                    made_progress = True
+                if not _has_episode(have, code, ep, quality):
                     continue
-                if quality is None:
-                    self.queue.mark_part(code, ep)
+                self._mark_gained(code, quality, gained)
+            if stop_pending:
+                if not made_progress and not self.existing_parts and quality is None:
+                    raise FilePreparing
+                return self.complete(film, have) if quality is None else None
             # A refresh can change all callback data, including the next tab.
             tabs = range_buttons(card)
             button = next_page(card)
@@ -446,7 +577,7 @@ class Importer:
             if (
                 quality is None
                 and options(msg, film["code"], by_title=self.by_title)
-                and {int(a or b) for a, b in PART.findall(msg.raw_text)} == {episode}
+                and caption_episode(msg) == episode
             ):
                 return True
             key = video_key(msg, film, self.by_title)
@@ -457,9 +588,7 @@ class Importer:
             )
 
         video = self.press(film["code"], card, button, matches)
-        key = video_key(video, film, self.by_title)
-        if key and key.episode == episode and key not in have:
-            self.store([video], film, have)
+        self._harvest(film, have, video)
         if quality is None:
             for q, option in options(
                 video, film["code"], by_title=self.by_title
@@ -548,6 +677,10 @@ def loop(importer, stopping=None, api=None):
         except FilePreparing:
             queue.finish(code, "review", "Fayl tayyorlanmoqda")
             importer.history = None
+            continue
+        except SourceDeleted:
+            importer.history = None
+            queue.finish(code, "review", "Manbada kino o‘chirilgan")
             continue
         except NoSourceReply:
             queue.cooldown(55 * 60, silent=True)
@@ -653,76 +786,6 @@ def run_accounts(queue, api):
                 job.result()
         finally:
             stopping.set()
-
-
-def snapshot_once(db):
-    from psycopg2.extras import Json
-
-    with db.cursor() as cur:
-        cur.execute(
-            "CREATE TABLE IF NOT EXISTS gm_source_snapshot(account bigint PRIMARY KEY, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now())"
-        )
-    if db.read("SELECT 1 FROM gm_source_snapshot LIMIT 1"):
-        return
-    targets = [(db.staff, False)]
-    sec = secondary(db, db.staff)
-    if sec:
-        targets.append((sec, True))
-    for account, is_sec in targets:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        client = None
-        items = []
-        err = None
-        try:
-            api_id, api_hash, session = credentials(db, account, second=is_sec)
-            client = TelegramClient(
-                StringSession(session),
-                api_id,
-                api_hash,
-                receive_updates=False,
-                flood_sleep_threshold=0,
-            )
-            client.connect()
-            src = client.get_entity(SOURCE)
-            for m in client.iter_messages(src, limit=120):
-                btns = [
-                    [
-                        {
-                            "text": b.text,
-                            "data": bool(b.data),
-                        }
-                        for b in row
-                    ]
-                    for row in (m.buttons or [])
-                ]
-                f = getattr(m, "file", None)
-                items.append(
-                    {
-                        "id": m.id,
-                        "out": bool(m.out),
-                        "reply_to": getattr(m, "reply_to_msg_id", None),
-                        "photo": bool(m.photo),
-                        "video": bool(m.video),
-                        "doc": bool(m.document),
-                        "noforwards": bool(m.noforwards),
-                        "text": (m.raw_text or "")[:300],
-                        "buttons": btns,
-                        "file_name": getattr(f, "name", None) if f else None,
-                    }
-                )
-        except Exception as exc:  # noqa: BLE001 - diagnostic snapshot
-            err = f"{type(exc).__name__}: {exc}"
-        finally:
-            if client and client.is_connected():
-                client.disconnect()
-            loop.close()
-            asyncio.set_event_loop(None)
-        with db.cursor() as cur:
-            cur.execute(
-                "INSERT INTO gm_source_snapshot(account, data) VALUES (%s, %s) ON CONFLICT (account) DO NOTHING",
-                (account.admin, Json({"error": err, "msgs": items})),
-            )
 
 
 def main():
