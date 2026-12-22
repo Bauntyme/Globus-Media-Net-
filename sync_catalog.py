@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 import requests
 from bs4 import BeautifulSoup
-from psycopg2.extras import Json
+from psycopg2.extras import Json, execute_values
 
 from catalog import Store, normalize
 
@@ -66,6 +66,55 @@ def sitemap(session):
     if not films:
         raise ValueError("Bo‘sh katalog")
     return films
+
+
+def refresh_episodes(db):
+    """Only append new episode links to known titles, never remove older entries."""
+    known = {
+        r["code"]: set(r["numbers"])
+        for r in db.read("""
+        SELECT code,ARRAY(SELECT jsonb_object_keys(episodes)) AS numbers
+        FROM gm_films WHERE split_part(source,'/',3)='uzmovi.net'""")
+    }
+    additions = {}
+    with requests.Session() as session:
+        for path in links("/sitemap.xml", session):
+            if not re.fullmatch(
+                r"https://uzmovi\.net/sitemap/episodes(-\d+)?\.xml", path
+            ):
+                continue
+            for url in links(path, session):
+                match = PREFIX.fullmatch(url)
+                if not match or not match[4] or match[1] not in known:
+                    continue
+                code, ep = match[1], str(int(match[4]))
+                if 1 <= int(ep) <= 99999 and ep not in known[code]:
+                    additions.setdefault(code, {})[ep] = url
+            time.sleep(0.6)
+    if not additions:
+        return 0
+    with db.cursor() as cur:
+        execute_values(
+            cur,
+            """WITH changed AS (
+          UPDATE gm_films f SET episodes=extra.parts::jsonb || f.episodes
+          FROM (VALUES %s) AS extra(code,parts,last_ep)
+          WHERE f.code=extra.code AND split_part(f.source,'/',3)='uzmovi.net'
+          RETURNING f.code,extra.last_ep
+        )
+        INSERT INTO gm_import_queue AS q(code,series_end)
+        SELECT code,last_ep FROM changed
+        ON CONFLICT(code) DO UPDATE SET series_end=greatest(q.series_end,excluded.series_end),
+            state=CASE WHEN q.state='running' THEN q.state ELSE 'pending' END,
+            retry_at=NULL,reason=CASE WHEN q.state='running' THEN q.reason ELSE '' END""",
+            [
+                (code, Json(parts), max(map(int, parts)))
+                for code, parts in sorted(additions.items())
+            ],
+        )
+    for code in additions:
+        db.invalidate(code)
+    return sum(map(len, additions.values()))
 
 
 def picture(el):

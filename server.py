@@ -20,7 +20,7 @@ from direct_state import direct_status
 from genres import update_top
 from import_notice import import_state
 from import_queue import ImportQueue, embedded
-from sync_catalog import enrich
+from sync_catalog import enrich, refresh_episodes
 from telegram_api import Telegram, configure
 
 
@@ -443,6 +443,12 @@ async def serve():
                 await asyncio.to_thread(update_top, db)
             except Exception as exc:  # noqa: BLE001 - keep serving after a failed chart refresh
                 print("TOP 10 yangilanmadi", type(exc).__name__, flush=True)
+            try:
+                added = await asyncio.to_thread(refresh_episodes, db)
+                if added:
+                    print("Yangi qismlar", added, flush=True)
+            except Exception as exc:  # noqa: BLE001 - keep the previous catalog available
+                print("Qismlar yangilanmadi", type(exc).__name__, flush=True)
             await asyncio.sleep(3600)
 
     chart_task = asyncio.create_task(refresh_top())

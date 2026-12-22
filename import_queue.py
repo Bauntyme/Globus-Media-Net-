@@ -275,37 +275,7 @@ class ImportQueue:
                 return None
             self.probing = control["probe"] == self.slot
             scope = (not self.codes, self.codes)
-            # A partly collected series keeps its slot even during a local retry.
-            # The other account remains free to work under the shared source limit.
-            cur.execute(
-                """SELECT q.code,
-                greatest(0,ceil(extract(epoch from q.retry_at-now())))::int AS delay
-                FROM gm_import_queue q
-                WHERE q.slot=%s AND q.series_end>1 AND q.state<>'done'
-                  AND (%s OR q.code=ANY(%s))
-                  AND EXISTS(SELECT FROM gm_videos v WHERE v.code=q.code
-                             AND v.kind='video' AND btrim(v.file_id)<>'')
-                ORDER BY (q.code=%s) DESC, q.updated DESC LIMIT 1 FOR UPDATE""",
-                (self.slot, *scope, PRIMARY_SERIES),
-            )
-            active = cur.fetchone()
-            if active:
-                if self.playable(cur, active["code"]):
-                    cur.execute(
-                        """UPDATE gm_import_queue SET state='done',runner=NULL,
-                        slot=NULL,retry_at=NULL,reason='',updated=now() WHERE code=%s""",
-                        (active["code"],),
-                    )
-                elif active["delay"]:
-                    self.idle = min(30, active["delay"])
-                    return None
-                else:
-                    cur.execute(
-                        """UPDATE gm_import_queue SET state='pending',retry_at=NULL
-                        WHERE code=%s AND state IN ('review','timeout')""",
-                        (active["code"],),
-                    )
-                    scope = (False, [active["code"]])
+            # A missing episode keeps its slot, but only becomes eligible at retry_at.
             # Lock a candidate before checking for videos added since seed().
             while True:
                 cur.execute(
@@ -315,8 +285,9 @@ class ImportQueue:
                              AND (%s OR code=ANY(%s))
                              AND (slot IS NULL OR slot=%s)
                              AND (%s=1 OR code<>%s)
-                             ORDER BY (code=%s) DESC, (state='running') DESC, (slot IS NOT NULL) DESC,
-                               (series_end>0) DESC, code::bigint,code LIMIT 1 FOR UPDATE""",
+                             ORDER BY (state='running') DESC, (code=%s) DESC,
+                               (series_end>1) DESC, (slot IS NOT NULL) DESC,
+                               retry_at ASC NULLS LAST, code::bigint,code LIMIT 1 FOR UPDATE""",
                     (
                         self.owner,
                         *scope,

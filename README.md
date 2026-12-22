@@ -34,6 +34,8 @@ Kod topilmasa, bot nomiga mos kodni taklif qiladi va savolga javob kutadi. Shu s
 
 Sifat izoh, fayl nomi, keyin o‘lcham orqali aniqlanadi. Keng formatdagi 1280×556 video 720p sinfiga kiradi. 720×406 uchun balandlik 406p bo‘ladi. Aniqlanmagan variant «Asl sifat» deb saqlanadi. Bir kod, qism va sifat uchun mavjud video almashtirilmaydi.
 
+Qisman yuklangan serial o‘z akkauntida qoladi. Qayta tekshirish vaqtigacha akkaunt boshqa kodlarni oladi. Server ishlayotganida har soatda UZMOVi xaritasidagi yangi qismlar mavjud seriallar navbatiga qo‘shiladi. Yuklash uchun avtoimport yoqilgan bo‘lishi kerak.
+
 Owner `/import gaps` orqali videosi yoki katalogda ko‘rsatilgan qismi yetishmayotgan kodlarni ko‘radi. Import boshlanganida va navbat oxirida Neon’dagi video ID’lari tekshiriladi. Video topilmagan kodlar navbatga qaytadi. Birinchi muvaffaqiyatsiz urinishdan keyin bir soat, ikkinchisidan keyin olti soat, keyingilarida bir kun kutiladi. Telegram uzatishni taqiqlasa, import to‘xtaydi va owner tekshiruvi kerak. Manbada yo‘q videoni admin qo‘lda biriktirishi mumkin.
 
 Avto import videosi bor film yoki barcha ma’lum qismlari tayyor serial kodini manbaga qayta yozmaydi. Katalogdagi kod va posterning o‘zi video borligini bildirmaydi. Qismlari yetishmayotgan serial uchun avval chatdagi mavjud tugmalar tekshiriladi. Kerak bo‘lsa serial kodi qayta so‘raladi, avvaldan bor qismlar o‘tkazib yuboriladi. Yangi qismning manba ko‘rsatgan sifatlari bir urinishda yig‘iladi.

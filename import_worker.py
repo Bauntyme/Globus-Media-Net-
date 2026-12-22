@@ -266,7 +266,7 @@ class Importer:
         if self.complete(film, have)[0] == "done":
             return "done", ""
         # Snapshot once per session. Never rescan 100 messages for every film.
-        if self.history is None:
+        if self.history is None or (self.last > 1 and self.existing_parts):
             self.history = list(self.client.iter_messages(self.source, limit=100))
         check_replies(self.history, history=True)
         self.store(self.history, film, have)
@@ -287,9 +287,14 @@ class Importer:
             first_missing = next(
                 (i for i in range(1, self.last + 1) if i not in self.existing_parts), 1
             )
-            if min(part_buttons(card, code, self.by_title)) > first_missing and not any(
-                lo <= first_missing <= hi and btn
-                for (lo, hi), btn in range_buttons(card).items()
+            visible = part_buttons(card, code, self.by_title)
+            if (
+                first_missing not in visible
+                and (min(visible) > first_missing or not next_page(card))
+                and not any(
+                    lo <= first_missing <= hi and btn
+                    for (lo, hi), btn in range_buttons(card).items()
+                )
             ):
                 card = None
         else:
@@ -554,10 +559,13 @@ class Importer:
                 if not _has_episode(have, code, ep, quality):
                     continue
                 self._mark_gained(code, quality, gained)
-            if stop_pending:
-                if not made_progress and not self.existing_parts and quality is None:
+            if stop_pending and not (made_progress or self.existing_parts):
+                if quality is None:
                     raise FilePreparing
-                return self.complete(film, have) if quality is None else None
+                return None
+            # A delay on this page does not imply a delay on later pages.
+            stop_pending = skip_pending = False
+            pending_streak = 0
             # A refresh can change all callback data, including the next tab.
             tabs = range_buttons(card)
             button = next_page(card)
