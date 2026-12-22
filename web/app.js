@@ -180,10 +180,13 @@ function list(section, q = "", offset = 0, category = "") {
 }
 function image(url, lazy = true) {
   if (!url) return '<span class="placeholder">' + icon("film") + "</span>";
+  const safe = esc(url);
   return (
     '<img class="art" src="' +
-    esc(url) +
-    '" alt="" decoding="async" ' +
+    safe +
+    '" data-src="' +
+    safe +
+    '" alt="" decoding="async" referrerpolicy="no-referrer" ' +
     (lazy ? 'loading="lazy"' : 'fetchpriority="high"') +
     ">"
   );
@@ -191,7 +194,20 @@ function image(url, lazy = true) {
 document.addEventListener(
   "error",
   (e) => {
-    if (e.target.matches?.("img.art")) e.target.outerHTML = image("");
+    const img = e.target;
+    if (!img.matches?.("img.art")) return;
+    const base = img.dataset.src || img.getAttribute("src") || "";
+    const tries = Number(img.dataset.retry || "0");
+    if (base.includes("images.uzmovi.net") && tries < 3) {
+      img.dataset.retry = String(tries + 1);
+      const sep = base.includes("?") ? "&" : "?";
+      const delay = [500, 1200, 2200][tries];
+      setTimeout(() => {
+        if (img.isConnected) img.src = base + sep + "r=" + (tries + 1);
+      }, delay);
+      return;
+    }
+    img.outerHTML = image("");
   },
   true,
 );

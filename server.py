@@ -228,6 +228,17 @@ def application(db, api, token, webhook_secret=None):
             headers={"Cache-Control": "no-cache"},
         )
 
+    async def local_poster(req):
+        name = req.match_info["name"]
+        if not re.fullmatch(r"[0-9]{1,12}\.(?:jpg|jpeg|png|webp)", name):
+            raise web.HTTPNotFound()
+        path = ROOT / "web" / "posters" / name
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(
+            path, headers={"Cache-Control": "public, max-age=86400"}
+        )
+
     async def health(req):
         result = web.json_response({"status": "ok"})
         revision = os.getenv("RENDER_GIT_COMMIT", "")
@@ -273,6 +284,7 @@ def application(db, api, token, webhook_secret=None):
         "/font-license.txt",
     ]:
         app.router.add_get(path, static)
+    app.router.add_get("/posters/{name}", local_poster)
     app.router.add_get("/health", health)
     app.router.add_get("/api/list", listing)
     app.router.add_get("/api/home", home)
