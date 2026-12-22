@@ -460,12 +460,12 @@ def handle(db, msg, admin, api, action=""):
     kind = next((k for k in ("video", "document") if k in msg), None)
     if action.startswith("direct:") or cmd == "/direct":
         if not owner:
-            return say(
-                "🔒 Kinolar.tv (3-hisob) yuklashni faqat owner boshqaradi."
-            )
+            return say("🔒 Kinolar.tv (3-hisob) yuklashni faqat owner boshqaradi.")
         op = (
-            action.partition(":")[2] or text.partition(" ")[2] or "status"
-        ).strip().lower()
+            (action.partition(":")[2] or text.partition(" ")[2] or "status")
+            .strip()
+            .lower()
+        )
         if op not in {"status", "start", "stop", "retry"}:
             return say("/direct yoki /direct start | stop | retry")
         third = tertiary(db, staff)
@@ -557,6 +557,12 @@ def handle(db, msg, admin, api, action=""):
         if missing:
             state = "Sozlanmagan"
             note = "Admin Telegram’ini ulash uchun kompyuterda ImportSetup.cmd faylini oching. QR kodni admin telefonidan skanerlang. Parolni chatga yozmang."
+        checks = stats.get("source_checks") or {}
+        waiting = (
+            "Qayta tekshiruvgacha"
+            if stats.get("notice_kind") in ("estimate", "silent")
+            else "Kutish"
+        )
         return say(
             f"📥 Import · {state}\n{SOURCE}\n1-hisob · {staff.admin or '—'}\n2-hisob · {other.admin if other else 'Ulanmagan'}\n"
             f"Navbatda — {stats['pending']}\nHisob → kod — {stats['active'] or '—'}\n"
@@ -566,7 +572,8 @@ def handle(db, msg, admin, api, action=""):
             f"Jami videolar — {stats['files']}\n"
             + f"Kodlar oralig‘i — {stats.get('request_gap', 10)} soniya\nTugmalar oralig‘i — {BUTTON_GAP} soniya\n"
             + (
-                f"⏳ Kutish — {stats['delay'] // 60} daqiqa {stats['delay'] % 60} soniya\n"
+                f"⏳ {waiting} — {stats['delay'] // 60} daqiqa {stats['delay'] % 60} soniya\n"
+                f"Chat tekshiruvi (Toshkent)\n1 · {checks.get('1', '—')}\n2 · {checks.get('2', '—')}\n"
                 if stats["delay"]
                 else ""
             )

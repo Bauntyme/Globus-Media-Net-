@@ -268,7 +268,7 @@ class Importer:
         # Snapshot once per session. Never rescan 100 messages for every film.
         if self.history is None:
             self.history = list(self.client.iter_messages(self.source, limit=100))
-        check_replies(self.history)
+        check_replies(self.history, history=True)
         self.store(self.history, film, have)
 
         def is_card(msg):
@@ -302,7 +302,7 @@ class Importer:
             self.queue.pace()
             latest = self.client.get_messages(self.source, limit=24)
             if isinstance(latest, list) and latest and hasattr(latest[0], "out"):
-                check_replies(latest)
+                check_replies(latest, history=True)
             # Another upload may have filled the gap during pacing.
             self.db.invalidate(code)
             film = self.db.get(code)
@@ -325,6 +325,8 @@ class Importer:
                     or video_key(m, film, self.by_title)
                 ),
             )
+            if card.video:
+                self.queue.confirm_video(time.time())
             if card.video and not is_card(card):
                 return self.direct(card, sent.id, film, have)
             if card.video:
@@ -352,7 +354,7 @@ class Importer:
         self.queue.check(code)
         self.queue.pace(button=True)
         latest = self.client.get_messages(self.source, limit=24)
-        check_replies(latest)
+        check_replies(latest, history=True)
         self._record_videos(latest)
         # The source can edit the keyboard immediately after delivering a video.
         # Reuse the history read above to pick up rotated callback data.
@@ -394,6 +396,8 @@ class Importer:
             if is_pending_button(button) or answered_alert is True:
                 raise FilePreparing from None
             raise
+        if result.video:
+            self.queue.confirm_video(time.time())
         self._record_videos(collected)
         return result
 
@@ -635,8 +639,10 @@ def observe(importer):
         importer.history = list(
             importer.client.iter_messages(importer.source, limit=100)
         )
-        check_replies(importer.history)
+        newest = check_replies(importer.history, history=True)
+        importer.queue.confirm_video(newest, watching=True)
     except SourceCooldown as exc:
+        importer.queue.confirm_video(0, watching=True)
         record_limit(importer.queue, exc)
     except errors.FloodWaitError as exc:
         importer.queue.cooldown(exc.seconds + 3, telegram=True)
@@ -655,7 +661,8 @@ def monitor(importer, stopping, api, status):
             or state["notice_kind"] not in WATCH
         ):
             return
-        if stopping.wait(min(state["delay"], 60)):
+        interval = 15 if state["notice_kind"] in ("estimate", "silent") else 60
+        if stopping.wait(min(state["delay"], interval)):
             return
         status = importer.queue.watch_state()
 
@@ -709,7 +716,7 @@ def loop(importer, stopping=None, api=None):
             queue.finish(code, "review", "Manbada kino o‘chirilgan")
             continue
         except NoSourceReply:
-            queue.cooldown(55 * 60, silent=True)
+            queue.cooldown(60, silent=True)
             queue.finish(code, "pending", "Manba javob bermadi")
             importer.history = None
             continue

@@ -17,20 +17,29 @@ def notice_text(row):
         )
     remaining = row["delay"]
     if not remaining:
+        if row["notice_kind"] in ("silent", "estimate") and row["enabled"]:
+            return "🔎 Kutish tugadi. Manba holati navbatdagi video javobi orqali tekshiriladi."
         return "✅ Avto yuklash uchun kutish muddati tugadi.\n" + (
             "Navbat avtomatik davom etadi." if row["enabled"] else "Import o‘chirilgan."
         )
     source = "Telegram" if row["notice_kind"] == "telegram" else "@Zakirovs_ai"
-    heading = {
-        "silent": "Manba javob bermadi · taxminiy tanaffus",
-        "estimate": "Avto yuklash cheklovda · vaqt taxminiy",
-    }.get(row["notice_kind"], "Avto yuklash cheklovda")
+    heading = "Avto yuklash cheklovda"
     hours, tail = divmod(remaining, 3600)
     minutes, seconds = divmod(tail, 60)
     duration = (
         f"{hours} soat " if hours else ""
     ) + f"{minutes} daqiqa {seconds} soniya"
     end = row["wait_until"].astimezone(TASHKENT)
+    if row["notice_kind"] in ("estimate", "silent"):
+        reason = (
+            "Manba limit muddatini ko‘rsatmadi."
+            if row["notice_kind"] == "estimate"
+            else "Javob kelmadi. Limit tasdiqlanmadi."
+        )
+        return (
+            f"🔎 {source} · {reason}\nQayta tekshiruvgacha {duration}\n"
+            f"Tekshiruv · {end:%H:%M:%S} (Toshkent)"
+        )
     state = (
         "Vaqt tugagach avtomatik davom etadi."
         if row["enabled"]
@@ -94,9 +103,7 @@ def import_state(db, api):
     try:
         if message:
             api("editMessageText", message_id=message, **payload)
-        elif message is None and not done:
-            message = api("sendMessage", **payload)["message_id"]
-        elif message is None and row["notice_kind"] == "blocked":
+        elif message is None and (not done or row["notice_kind"] == "blocked"):
             message = api("sendMessage", **payload)["message_id"]
     except HTTPError as error:
         if error.code == 429:

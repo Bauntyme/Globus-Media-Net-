@@ -42,7 +42,7 @@ class FilePreparing(RuntimeError):
     pass
 
 
-def warning_seconds(text, *, fallback=55 * 60):
+def warning_seconds(text, *, fallback=300):
     if not isinstance(text, str):
         return 0
     text = "".join(
@@ -50,6 +50,12 @@ def warning_seconds(text, *, fallback=55 * 60):
         for c in unicodedata.normalize("NFKC", text)
         if unicodedata.category(c) != "Cf"
     )
+    if re.search(
+        r"\b(?:no limits?|unlimited|limit yo.?q|cheklov (?:yo.?q|olib tashlandi)|без ограничений|лимит снят|лимит обновл[её]н)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return 0
     if not WARNING.search(text):
         return 0
     # A film description can contain words like "kuting". Avoid treating a
@@ -74,15 +80,19 @@ def warning_seconds(text, *, fallback=55 * 60):
         re.IGNORECASE,
     ):
         return 0
-    return (seconds or fallback) + 10 if seconds or fallback else 0
+    return seconds + 10 if seconds else fallback
 
 
-def check_replies(messages):
+def check_replies(messages, *, history=False):
     # Telegram returns newest first. An updated countdown replaces older estimates.
     latest = None
+    newest_video = 0
     for msg in messages:
         if getattr(msg, "out", False):
             continue
+        sent = getattr(msg, "date", None)
+        if getattr(msg, "video", False) and isinstance(sent, datetime):
+            newest_video = max(newest_video, sent.timestamp())
         text = getattr(msg, "raw_text", "") or ""
         if not isinstance(text, str):
             continue
@@ -99,14 +109,19 @@ def check_replies(messages):
         if not seconds:
             continue
         date = getattr(msg, "edit_date", None) or getattr(msg, "date", None)
+        if history and not isinstance(date, datetime):
+            continue
         timestamp = date.timestamp() if isinstance(date, datetime) else time.time()
         if latest is None or timestamp > latest[0]:
             latest = (timestamp, seconds, not warning_seconds(text, fallback=0))
     if latest:
         timestamp, seconds, estimated = latest
+        if estimated and newest_video > timestamp:
+            return newest_video
         remaining = seconds - max(0, round(time.time() - timestamp))
         if remaining > 0:
             raise SourceCooldown(remaining, estimated)
+    return newest_video
 
 
 def click_checked(button):

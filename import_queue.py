@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS gm_import_control (
     reason text NOT NULL DEFAULT ''
 );
 ALTER TABLE gm_import_control
+    ADD COLUMN IF NOT EXISTS recheck_slot smallint,
+    ADD COLUMN IF NOT EXISTS recheck_since timestamptz,
+    ADD COLUMN IF NOT EXISTS source_checks jsonb NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS next_button timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS next_request timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS request_gap int NOT NULL DEFAULT 10,
@@ -57,6 +60,14 @@ ALTER TABLE gm_import_queue
     ADD COLUMN IF NOT EXISTS slot smallint;
 CREATE UNIQUE INDEX IF NOT EXISTS gm_import_one_job_per_slot
  ON gm_import_queue(runner,slot) WHERE state='running';
+-- Convert only legacy guesses, preserving the original observation time.
+UPDATE gm_import_control c SET
+    recheck_since=wait_until-CASE WHEN notice_kind='estimate' THEN interval '3310 seconds' ELSE interval '3300 seconds' END,
+    recheck_slot=(SELECT slot FROM gm_import_queue WHERE state='pending' AND slot IS NOT NULL
+        AND reason IN ('Manba cheklovi','Manba javob bermadi') ORDER BY updated DESC LIMIT 1),
+    wait_until=greatest(now(),wait_until-CASE WHEN notice_kind='estimate' THEN interval '3010 seconds' ELSE interval '3240 seconds' END),
+    notice_due=now(), reason='Manba javobi qayta tekshiriladi'
+WHERE id=1 AND notice_kind IN ('estimate','silent') AND recheck_since IS NULL AND wait_until>now();
 CREATE INDEX IF NOT EXISTS gm_import_retry ON gm_import_queue(retry_at) WHERE retry_at IS NOT NULL;
 -- Recover unanswered codes from releases that did not schedule retries.
 UPDATE gm_import_queue SET retry_at=updated+interval '1 hour'
@@ -97,6 +108,7 @@ class ImportQueue:
         self.has_peer = False
         self.codes = []
         self.idle = 0
+        self.probing = False
 
     def reserve(self, *, watch=False):
         # Acquire the process lease before opening either Telegram session.
@@ -200,7 +212,8 @@ class ImportQueue:
                     WHERE state IN ('review','timeout')""")
             cur.execute(
                 COVERAGE
-                + """SELECT enabled, reason, request_gap, greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
+                + """SELECT enabled, reason, request_gap, source_checks,notice_kind,recheck_slot,
+                    greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
                     (SELECT count(*) FROM gm_import_queue WHERE state='pending') AS pending,
                     (SELECT count(*) FROM coverage WHERE state='done' AND NOT empty AND cardinality(missing)=0) AS done,
                     (SELECT count(*) FROM coverage WHERE empty) AS empty,
@@ -230,10 +243,16 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s, expires=now()+interval '3 minutes'
                    WHERE id=1 AND enabled AND wait_until<=now()
-                   AND (lease=%s OR expires<=now()) RETURNING id""",
+                   AND (lease=%s OR expires<=now()) RETURNING id,recheck_slot,
+                   wait_until+interval '90 seconds'>now() AS first_try""",
                 (self.owner, self.owner),
             )
-            if not cur.fetchone():
+            control = cur.fetchone()
+            if not control:
+                return None
+            self.probing = control["recheck_slot"] == self.slot
+            if control["first_try"] and control["recheck_slot"] and not self.probing:
+                self.idle = 3
                 return None
             scope = (not self.codes, self.codes)
             # A partly collected series keeps its slot even during a local retry.
@@ -403,6 +422,29 @@ class ImportQueue:
             )
             return cur.fetchone()
 
+    def confirm_video(self, timestamp, *, watching=False):
+        if not watching and not self.probing:
+            return
+        with self.db.cursor() as cur:
+            if watching:
+                cur.execute(
+                    """UPDATE gm_import_control SET source_checks=source_checks ||
+                    jsonb_build_object(%s::text,to_char(now() AT TIME ZONE 'Asia/Tashkent','DD.MM HH24:MI:SS'))
+                    WHERE id=1 AND lease=%s""",
+                    (self.slot, self.owner),
+                )
+                if not timestamp:
+                    return
+            cur.execute(
+                """UPDATE gm_import_control SET wait_until=least(wait_until,now()),
+                recheck_slot=NULL,notice_due=now(),reason=''
+                WHERE id=1 AND enabled AND lease=%s AND recheck_slot=%s
+                AND notice_kind IN ('estimate','silent','') AND recheck_since<to_timestamp(%s)
+                AND (notice_kind<>'' OR wait_until<=now())""",
+                (self.owner, self.slot, timestamp),
+            )
+        self.probing = False
+
     def cooldown(self, seconds, *, silent=False, estimated=False, telegram=False):
         kind = (
             "telegram"
@@ -415,14 +457,15 @@ class ImportQueue:
         )
         reason = {
             "telegram": "Telegram kutish vaqti",
-            "silent": "Manba javob bermadi · taxminiy tanaffus",
-            "estimate": "Manba cheklovi · vaqt taxminiy",
+            "silent": "Javob kelmadi · limit tasdiqlanmadi",
+            "estimate": "Manba limit muddatini bermadi · qayta tekshiruv",
             "source": "Manba cheklovi · kutish muddati tugagach davom etadi",
         }[kind]
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET
               notice_kind=%s,notice_due=now(),
+              recheck_slot=%s,recheck_since=now(),
               notice_message=CASE WHEN wait_until<=now() OR notice_kind='' THEN NULL ELSE notice_message END,
               wait_until=CASE WHEN %s='source' AND notice_kind IN ('silent','estimate')
                 THEN now()+%s*interval '1 second' ELSE greatest(wait_until,now()+%s*interval '1 second') END,
@@ -433,6 +476,7 @@ class ImportQueue:
               (%s='source' AND notice_kind='source' AND now()+%s*interval '1 second'>wait_until+interval '2 seconds'))""",
                 (
                     kind,
+                    self.slot if silent or estimated else None,
                     kind,
                     seconds,
                     seconds,
