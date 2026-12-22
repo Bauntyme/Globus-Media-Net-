@@ -183,13 +183,30 @@ class Importer:
         ordered = sorted(
             new.items(), key=lambda item: (item[0].episode, -item[0].quality)
         )
+        code = film["code"]
+        forwarded = False
         for batch in batched(ordered, 5):
-            self.queue.check(film["code"])
-            forward_batch(
-                self.client, self.target, self.db, [(msg, key) for key, msg in batch]
-            )
-            have.update(key for key, _ in batch)
-        return bool(new)
+            self.queue.check(code)
+            # Re-check DB right before forwarding so videos added meanwhile are skipped.
+            self.db.invalidate(code)
+            fresh = self.db.get(code)
+            if fresh and fresh.get("code") == code:
+                fresh_have = {
+                    VideoKey(code, ep, q) for ep, q in fresh.get("versions", [])
+                }
+                self.existing_parts.update(k.episode for k in fresh_have - have)
+                have.update(fresh_have)
+            pending = [
+                (msg, key)
+                for key, msg in batch
+                if key.episode not in self.existing_parts and key not in have
+            ]
+            if not pending:
+                continue
+            forward_batch(self.client, self.target, self.db, pending)
+            have.update(key for _, key in pending)
+            forwarded = True
+        return forwarded
 
     def direct(self, first, after, film, have, *, check_complete=True):
         # The source may deliver a whole series in one burst. Read only fresh
@@ -656,8 +673,12 @@ def loop(importer, stopping=None, api=None):
                     time.sleep(queue.idle)
                 continue
             status = queue.watch_state()
-            if status and stopping and api:
+            if status and status["notice_kind"] in WATCH and stopping and api:
                 monitor(importer, stopping, api, status)
+                if not stopping.is_set() and status["delay"] > 0:
+                    state = import_state(importer.db, api)
+                    if state["enabled"] and not state["delay"]:
+                        continue
             return
         try:
             try:
@@ -775,49 +796,158 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
 
 
 def upload_obs_once(client, target, db):
-    """Temporary low-RAM HTTP->Telegram stream uploader for Obsessiya (code 2)."""
+    """Temporary low-RAM parallel HTTP->Telegram uploader for Obsessiya (code 2)."""
     import io
+    import queue as pyqueue
 
     import requests
+    from telethon import functions, helpers, types
     from telethon.tl.types import DocumentAttributeVideo
 
-    class _RangeStream:
-        def __init__(self, url, size, name, fetch=2 * 1024 * 1024):
-            self.url, self.size, self.name, self.fetch = url, size, name, fetch
-            self.pos, self.buf = 0, b""
-            self.http = requests.Session()
-            self.http.headers["User-Agent"] = "Mozilla/5.0"
+    def upload_parallel(url, size, file_name, q, workers=6, fetch=2 * 1024 * 1024):
+        part_size = 512 * 1024
+        part_count = (size + part_size - 1) // part_size
+        file_id = helpers.generate_random_long()
+        parts_q = pyqueue.Queue(maxsize=12)
+        stop = threading.Event()
 
-        def read(self, n=-1):
-            if self.pos >= self.size:
-                return b""
-            if n is None or n < 0:
-                n = self.size - self.pos
-            out = bytearray()
-            while len(out) < n and self.pos < self.size:
-                if not self.buf:
-                    end = min(self.size - 1, self.pos + self.fetch - 1)
+        def reader():
+            http = requests.Session()
+            http.headers["User-Agent"] = "Mozilla/5.0"
+            pos = 0
+            idx = 0
+            buf = bytearray()
+            try:
+                while pos < size and not stop.is_set():
+                    end = min(size - 1, pos + fetch - 1)
+                    data = None
                     for attempt in range(8):
+                        if stop.is_set():
+                            return
                         try:
-                            r = self.http.get(
-                                self.url,
-                                headers={"Range": f"bytes={self.pos}-{end}"},
+                            r = http.get(
+                                url,
+                                headers={"Range": f"bytes={pos}-{end}"},
                                 timeout=30,
                             )
                             r.raise_for_status()
-                            if len(r.content) != (end - self.pos + 1):
+                            if len(r.content) != (end - pos + 1):
                                 raise OSError("Short range read")
-                            self.buf = r.content
+                            data = r.content
                             break
                         except Exception:
                             if attempt == 7:
                                 raise
                             time.sleep(min(15, 2**attempt))
-                take = min(n - len(out), len(self.buf))
-                out.extend(self.buf[:take])
-                self.buf = self.buf[take:]
-                self.pos += take
-            return bytes(out)
+                    if data is None:
+                        return
+                    pos += len(data)
+                    buf.extend(data)
+                    while len(buf) >= part_size or (pos >= size and buf):
+                        take = min(part_size, len(buf))
+                        chunk = bytes(buf[:take])
+                        del buf[:take]
+                        while not stop.is_set():
+                            try:
+                                parts_q.put((idx, chunk), timeout=1)
+                                idx += 1
+                                break
+                            except pyqueue.Full:
+                                continue
+                if not stop.is_set() and idx != part_count:
+                    raise OSError(f"Part count mismatch: {idx} != {part_count}")
+            except Exception as exc:  # noqa: BLE001 - forwarded to upload loop
+                if not stop.is_set():
+                    try:
+                        parts_q.put(exc, timeout=2)
+                    except pyqueue.Full:
+                        pass
+            finally:
+                http.close()
+                while True:
+                    try:
+                        parts_q.put(None, timeout=1)
+                        break
+                    except pyqueue.Full:
+                        if stop.is_set():
+                            break
+
+        async def run_upload():
+            ev_loop = client.loop
+            sem = asyncio.Semaphore(workers)
+            sent_bytes = 0
+            last_pct = -10
+            started = time.monotonic()
+            errors_seen = []
+            tasks = set()
+
+            async def send_part(idx, part):
+                nonlocal sent_bytes, last_pct
+                try:
+                    req = functions.upload.SaveBigFilePartRequest(
+                        file_id, idx, part_count, part
+                    )
+                    for attempt in range(5):
+                        if stop.is_set():
+                            return
+                        try:
+                            ok = await client(req)
+                            if not ok:
+                                raise RuntimeError(f"Part {idx} rejected")
+                            break
+                        except errors.FloodWaitError as exc:
+                            await asyncio.sleep(exc.seconds + 1)
+                        except (OSError, errors.RPCError):
+                            if attempt == 4:
+                                raise
+                            await asyncio.sleep(min(15, 2**attempt))
+                    sent_bytes += len(part)
+                    pct = int(sent_bytes * 100 / size) if size else 100
+                    if pct >= last_pct + 10 or sent_bytes == size:
+                        last_pct = pct
+                        elapsed = max(0.1, time.monotonic() - started)
+                        rate = sent_bytes / (1024 * 1024) / elapsed
+                        print(f"OBS {q}p: {pct}% ({rate:.2f} MB/s)", flush=True)
+                except Exception as exc:  # noqa: BLE001 - surface first error
+                    errors_seen.append(exc)
+                    stop.set()
+                finally:
+                    sem.release()
+
+            t = threading.Thread(target=reader, daemon=True)
+            t.start()
+            try:
+                while not errors_seen:
+                    item = await ev_loop.run_in_executor(None, parts_q.get)
+                    if item is None:
+                        break
+                    if isinstance(item, Exception):
+                        errors_seen.append(item)
+                        stop.set()
+                        break
+                    idx, part = item
+                    await sem.acquire()
+                    if errors_seen:
+                        sem.release()
+                        break
+                    task = ev_loop.create_task(send_part(idx, part))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                if tasks:
+                    await asyncio.gather(*tasks)
+                if errors_seen:
+                    raise errors_seen[0]
+            finally:
+                stop.set()
+                while not parts_q.empty():
+                    try:
+                        parts_q.get_nowait()
+                    except pyqueue.Empty:
+                        break
+                t.join(timeout=5)
+            return types.InputFileBig(file_id, part_count, file_name)
+
+        return client.loop.run_until_complete(run_upload())
 
     try:
         items = [
@@ -836,6 +966,7 @@ def upload_obs_once(client, target, db):
                 854,
             ),
         ]
+        db.invalidate("2")
         pending = [x for x in items if not db.media("2", 1, x[0])]
         if not pending:
             return
@@ -845,25 +976,16 @@ def upload_obs_once(client, target, db):
             timeout=15,
         ).content
         for q, url, size, w, h in pending:
-            stream = _RangeStream(url, size, f"Obsessiya_{q}.mp4")
-            last_pct = [-10]
-
-            def progress(sent, total, q=q, last_pct=last_pct):
-                pct = int(sent * 100 / total) if total else 100
-                if pct >= last_pct[0] + 10 or sent == total:
-                    last_pct[0] = pct
-                    print(f"OBS {q}p: {pct}%", flush=True)
-
-            try:
-                uploaded = client.upload_file(
-                    stream,
-                    file_size=size,
-                    file_name=f"Obsessiya_{q}.mp4",
-                    part_size_kb=512,
-                    progress_callback=progress,
-                )
-            finally:
-                stream.http.close()
+            db.invalidate("2")
+            if db.media("2", 1, q):
+                print(f"OBS {q}p: SKIPPED (already in DB)", flush=True)
+                continue
+            print(f"OBS {q}p: START parallel=6", flush=True)
+            uploaded = upload_parallel(url, size, f"Obsessiya_{q}.mp4", q)
+            db.invalidate("2")
+            if db.media("2", 1, q):
+                print(f"OBS {q}p: SKIPPED send (already in DB)", flush=True)
+                continue
             thumb = io.BytesIO(poster)
             thumb.name = "poster.jpg"
             client.send_file(
