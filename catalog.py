@@ -16,6 +16,7 @@ from psycopg2.pool import ThreadedConnectionPool
 from access import SCHEMA as ACCESS_SCHEMA
 from access import load_staff
 from broadcast import SCHEMA as BROADCAST_SCHEMA
+from direct_state import DIRECT_SCHEMA
 from import_queue import SCHEMA as IMPORT_SCHEMA
 
 ROOT = Path(__file__).resolve().parent
@@ -90,11 +91,14 @@ class Store:
         self.lock = threading.Lock()
         self.revision = 0
         with self.cursor() as cur:
-            cur.execute(SCHEMA + IMPORT_SCHEMA + ACCESS_SCHEMA + BROADCAST_SCHEMA)
+            cur.execute(
+                SCHEMA + IMPORT_SCHEMA + ACCESS_SCHEMA + BROADCAST_SCHEMA + DIRECT_SCHEMA
+            )
         self.staff = (
             load_staff(self) if os.getenv("OWNER_ID") or os.getenv("ADMIN_ID") else None
         )
         self.wake_import = None
+        self.wake_direct = None
         self.wake_broadcast = None
 
     @contextmanager

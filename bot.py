@@ -2,9 +2,10 @@ import os
 import re
 import urllib.error
 
-from access import Staff, owner_id, ready, secondary
+from access import Staff, owner_id, ready, secondary, tertiary
 from broadcast import announcement, audience, subscribe
 from catalog import resolve_code, valid_code
+from direct_state import direct_control
 from import_queue import BUTTON_GAP, ImportQueue, embedded
 from media_import import QUALITY, SOURCE, parse_video, video_quality
 from telegram_api import button, poll
@@ -78,6 +79,9 @@ def panel(owner):
                 [
                     button("🔥", "Avto yuklash", "import:status", "success"),
                     button("🏆", "Statistika", "stats"),
+                ],
+                [
+                    button("🎬", "Kinolar.tv (3-hisob)", "direct:status", "success"),
                 ],
                 [
                     button("📝", "Xabar tarqatish", "cast:write"),
@@ -415,10 +419,11 @@ def handle(db, msg, admin, api, action=""):
         if action == "accounts":
             linked = "Ulangan" if ready(db, staff) else "QR orqali ulash kerak"
             other = secondary(db, staff)
+            third = tertiary(db, staff)
             admins = ", ".join(map(str, staff.all_admins())) or "—"
             label = "Adminlar" if len(staff.all_admins()) > 1 else "Admin"
             return say(
-                f"👑 Owner · {staff.owner}\n📝 {label} · {admins}\n📥 Manba · {SOURCE}\nTelegram · {linked}\nIkkinchi import hisobi · {other.admin if other else 'Ulanmagan'}\n\nBirinchi hisob uchun ImportSetup.cmd, ikkinchisi uchun ImportSecond.cmd faylini oching.",
+                f"👑 Owner · {staff.owner}\n📝 {label} · {admins}\n📥 Manba · {SOURCE}\nTelegram · {linked}\nIkkinchi import hisobi · {other.admin if other else 'Ulanmagan'}\nUchinchi hisob (kinolar.tv) · {third.admin if third else 'Ulanmagan'}\n\n1-hisob: ImportSetup.cmd\n2-hisob: ImportSecond.cmd\n3-hisob (kinolar.tv): ImportThird.cmd",
                 [panel_button(True), HOME],
             )
         if action == "stats":
@@ -453,6 +458,52 @@ def handle(db, msg, admin, api, action=""):
             app_button() + [HOME],
         )
     kind = next((k for k in ("video", "document") if k in msg), None)
+    if action.startswith("direct:") or cmd == "/direct":
+        if not owner:
+            return say(
+                "🔒 Kinolar.tv (3-hisob) yuklashni faqat owner boshqaradi."
+            )
+        op = (
+            action.partition(":")[2] or text.partition(" ")[2] or "status"
+        ).strip().lower()
+        if op not in {"status", "start", "stop", "retry"}:
+            return say("/direct yoki /direct start | stop | retry")
+        third = tertiary(db, staff)
+        stats = direct_control(db, "status" if not third and op == "start" else op)
+        if op in ("start", "retry") and third and callable(db.wake_direct):
+            db.wake_direct()
+        state = (
+            "Sozlanmagan"
+            if not third
+            else ("Ishlamoqda" if stats["enabled"] else "To‘xtagan")
+        )
+        note = (
+            "3-hisobni ulash uchun kompyuterda ImportThird.cmd faylini oching. U 1- va 2-hisoblarga aralashmaydi."
+            if not third
+            else "Faqat kinolar.tv dan bazada yo‘q filmlarni 480p va 720p qilib yuklaydi. 1- va 2-hisoblarga aralashmaydi."
+        )
+        return say(
+            f"🎬 Kinolar.tv (3-hisob) · {state}\n"
+            f"3-hisob · {third.admin if third else 'Ulanmagan'}\n"
+            f"Navbatda — {stats['pending']}\n"
+            f"Yuklandi — {stats['done']}\n"
+            f"O‘tkazildi — {stats['skipped']}\n"
+            f"Xato — {stats['errors']}\n"
+            + (f"Hozir — {stats['current']}\n" if stats.get("current") else "")
+            + (f"{stats['reason']}\n" if stats.get("reason") else "")
+            + "\n"
+            + note,
+            [
+                [
+                    button("✅", "Boshlash", "direct:start", "success"),
+                    button("❗️", "To‘xtatish", "direct:stop", "danger"),
+                ],
+                [button("🔎", "Holatni yangilash", "direct:status")],
+                [button("📝", "Xatolarni qayta urinish", "direct:retry")],
+                panel_button(True),
+                HOME,
+            ],
+        )
     if action.startswith("import:") or cmd == "/import":
         if not owner:
             return say(

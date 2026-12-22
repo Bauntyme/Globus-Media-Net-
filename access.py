@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS gm_import_secondary (
     recipient text NOT NULL,
     paired_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS gm_import_tertiary (
+    owner_id bigint PRIMARY KEY,
+    admin_id bigint NOT NULL CHECK(admin_id>0 AND admin_id<>owner_id),
+    sealed bytea NOT NULL,
+    recipient text NOT NULL,
+    paired_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS gm_admins (
     owner_id bigint NOT NULL,
     admin_id bigint NOT NULL CHECK(admin_id>0 AND admin_id<>owner_id),
@@ -161,11 +168,30 @@ def secondary(db, staff):
     return None
 
 
-def credentials(db, staff, *, second=False):
+def tertiary(db, staff):
+    rows = db.read(
+        "SELECT admin_id FROM gm_import_tertiary WHERE owner_id=%s", (staff.owner,)
+    )
+    if not rows:
+        return None
+    uid = rows[0]["admin_id"]
+    other = secondary(db, staff)
+    if uid in (staff.owner, staff.admin) or (other and uid == other.admin):
+        return None
+    return Staff(staff.owner, uid)
+
+
+def credentials(db, staff, *, second=False, third=False):
+    if second and third:
+        raise ValueError("Faqat bitta qo‘shimcha hisob tanlanadi.")
     if not staff.admin:
         raise ValueError("Import uchun alohida admin kerak.")
-    if not second and all(
-        os.getenv(k, "").strip() for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
+    if (
+        not second
+        and not third
+        and all(
+            os.getenv(k, "").strip() for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")
+        )
     ):
         return (
             int(os.environ["TG_API_ID"]),
@@ -175,7 +201,13 @@ def credentials(db, staff, *, second=False):
     key = recipient_key()
     if not key:
         raise ValueError("Import kaliti yo‘q.")
-    table = "gm_import_secondary" if second else "gm_import_account"
+    table = (
+        "gm_import_tertiary"
+        if third
+        else "gm_import_secondary"
+        if second
+        else "gm_import_account"
+    )
     rows = db.read(
         f"SELECT sealed FROM {table} WHERE owner_id=%s AND admin_id=%s AND recipient=%s AND sealed IS NOT NULL",
         (staff.owner, staff.admin, public_key()),

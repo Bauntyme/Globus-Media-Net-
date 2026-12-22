@@ -12,10 +12,11 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 
-from access import Staff, owner_id, public_key
+from access import Staff, owner_id, public_key, tertiary
 from bot import deliver, dispatch, parts, run
 from broadcast import deliver_one
 from catalog import GENRE_NAMES, ROOT, Store, valid_code
+from direct_state import direct_status
 from genres import update_top
 from import_notice import import_state
 from import_queue import ImportQueue, embedded
@@ -381,6 +382,45 @@ async def supervise_import(db, api, wake=None):
         await asyncio.sleep(10)
 
 
+async def supervise_direct(db, wake=None):
+    """Run the isolated 3rd-account kinolar.tv uploader independently of @Zakirovs_ai."""
+    while True:
+        process = None
+        try:
+            if wake:
+                wake.clear()
+            stats = await asyncio.to_thread(direct_status, db)
+            third = await asyncio.to_thread(tertiary, db, db.staff)
+            if stats["enabled"] and third:
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-u",
+                    str(ROOT / "kinolar_worker.py"),
+                    stdin=asyncio.subprocess.DEVNULL,
+                )
+                await process.wait()
+                wait_for_sec = 600
+            else:
+                if wake:
+                    await wake.wait()
+                    continue
+                wait_for_sec = 60
+        except Exception as error:  # noqa: BLE001 - isolate 3rd uploader failures
+            print("Kinolar.tv xatosi", type(error).__name__, flush=True)
+            wait_for_sec = 60
+        finally:
+            if process and process.returncode is None:
+                process.terminate()
+                await process.wait()
+        if wake:
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=wait_for_sec)
+            except TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(wait_for_sec)
+
+
 async def serve():
     db = Store()
     token = os.environ["BOT_TOKEN"]
@@ -409,10 +449,13 @@ async def serve():
     loop = asyncio.get_running_loop()
     cast_event = asyncio.Event()
     import_event = asyncio.Event()
+    direct_event = asyncio.Event()
     db.wake_broadcast = lambda: loop.call_soon_threadsafe(cast_event.set)
     db.wake_import = lambda: loop.call_soon_threadsafe(import_event.set)
+    db.wake_direct = lambda: loop.call_soon_threadsafe(direct_event.set)
     cast_task = asyncio.create_task(distribute(db, api, cast_event))
     worker = None
+    direct_worker = None
     process = None
     if url:
         os.environ["WEBAPP_URL"] = url
@@ -428,14 +471,16 @@ async def serve():
             )
             if embedded():
                 worker = asyncio.create_task(supervise_import(db, api, import_event))
+                direct_worker = asyncio.create_task(supervise_direct(db, direct_event))
             try:
                 await asyncio.Event().wait()
             finally:
                 chart_task.cancel()
                 cast_task.cancel()
-                if worker:
-                    worker.cancel()
-                    await asyncio.gather(worker, return_exceptions=True)
+                for task in (worker, direct_worker):
+                    if task:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
                 await runner.cleanup()
             return
     else:
@@ -444,6 +489,7 @@ async def serve():
     work = loop.run_in_executor(ThreadPoolExecutor(max_workers=1), run, db, api)
     if embedded():
         worker = asyncio.create_task(supervise_import(db, api, import_event))
+        direct_worker = asyncio.create_task(supervise_direct(db, direct_event))
     try:
         if process:
             while not work.done():
@@ -467,9 +513,10 @@ async def serve():
     finally:
         chart_task.cancel()
         cast_task.cancel()
-        if worker:
-            worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
+        for task in (worker, direct_worker):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if process and process.returncode is None:
             process.terminate()
         await runner.cleanup()
