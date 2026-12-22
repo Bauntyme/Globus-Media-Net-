@@ -24,7 +24,10 @@ UNITS = re.compile(
 )
 CLOCK = re.compile(r"(?<![\d:])(?:(\d{1,3}):)?(\d{1,2}):([0-5]\d)(?![\d:])")
 PREPARING = re.compile(
-    r"файл е[щш][её] готовится|fayl (?:hali )?tayyorlanmoqda", re.IGNORECASE
+    r"файл е[щш][её] готовится|fayl (?:hali )?tayyorlanmoqda|"
+    r"серия е[щш][её] готовится|qism (?:hali )?tayyorlanmoqda|"
+    r"tayyor\s*emas|yuklanmagan|не\s+готов|tez kunda",
+    re.IGNORECASE,
 )
 
 
@@ -122,3 +125,4 @@ def click_checked(button):
         raise SourceCooldown(seconds, not warning_seconds(body, fallback=0))
     if isinstance(body, str) and PREPARING.search(body):
         raise FilePreparing(body)
+    return isinstance(body, str) and bool(body.strip())

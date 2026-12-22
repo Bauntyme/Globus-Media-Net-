@@ -362,16 +362,21 @@ class Importer:
                         card, button = current, fresh_next
         latest = latest[0]
         self.queue.check(code)
-        click_checked(button)
+        answered_alert = click_checked(button)
         collected = []
-        result = wait_for(
-            self.client,
-            self.source,
-            latest.id,
-            matches,
-            edited=card,
-            seen=collected,
-        )
+        try:
+            result = wait_for(
+                self.client,
+                self.source,
+                latest.id,
+                matches,
+                edited=card,
+                seen=collected,
+            )
+        except NoSourceReply:
+            if is_pending_button(button) or answered_alert is True:
+                raise FilePreparing from None
+            raise
         self._record_videos(collected)
         return result
 
