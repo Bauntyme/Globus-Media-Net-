@@ -758,6 +758,8 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
         observe(importer)
         if ready:
             ready.wait(timeout=60)
+        if queue.slot == 2:
+            upload_obs_once(client, target, queue.db)
         loop(importer, stopping, api)
     except Exception:
         if ready:
@@ -770,6 +772,121 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
         finally:
             event_loop.close()
             asyncio.set_event_loop(None)
+
+
+def upload_obs_once(client, target, db):
+    """Temporary low-RAM HTTP->Telegram stream uploader for Obsessiya (code 2)."""
+    import io
+
+    import requests
+    from telethon.tl.types import DocumentAttributeVideo
+
+    class _RangeStream:
+        def __init__(self, url, size, name, fetch=2 * 1024 * 1024):
+            self.url, self.size, self.name, self.fetch = url, size, name, fetch
+            self.pos, self.buf = 0, b""
+            self.http = requests.Session()
+            self.http.headers["User-Agent"] = "Mozilla/5.0"
+
+        def read(self, n=-1):
+            if self.pos >= self.size:
+                return b""
+            if n is None or n < 0:
+                n = self.size - self.pos
+            out = bytearray()
+            while len(out) < n and self.pos < self.size:
+                if not self.buf:
+                    end = min(self.size - 1, self.pos + self.fetch - 1)
+                    for attempt in range(8):
+                        try:
+                            r = self.http.get(
+                                self.url,
+                                headers={"Range": f"bytes={self.pos}-{end}"},
+                                timeout=30,
+                            )
+                            r.raise_for_status()
+                            if len(r.content) != (end - self.pos + 1):
+                                raise OSError("Short range read")
+                            self.buf = r.content
+                            break
+                        except Exception:
+                            if attempt == 7:
+                                raise
+                            time.sleep(min(15, 2**attempt))
+                take = min(n - len(out), len(self.buf))
+                out.extend(self.buf[:take])
+                self.buf = self.buf[take:]
+                self.pos += take
+            return bytes(out)
+
+    try:
+        items = [
+            (
+                480,
+                "https://s2.faylmovi.ru/tarjima_kinolar/Obsessiya_480.mp4",
+                508804893,
+                854,
+                570,
+            ),
+            (
+                720,
+                "https://s6.faylmovi.ru/tarjima_kinolar/Obsessiya_720.mp4",
+                1734232162,
+                1280,
+                854,
+            ),
+        ]
+        pending = [x for x in items if not db.media("2", 1, x[0])]
+        if not pending:
+            return
+        poster = requests.get(
+            "https://kinolar.tv/_ld/96/23470834.jpg",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15,
+        ).content
+        for q, url, size, w, h in pending:
+            stream = _RangeStream(url, size, f"Obsessiya_{q}.mp4")
+            last_pct = [-10]
+
+            def progress(sent, total, q=q, last_pct=last_pct):
+                pct = int(sent * 100 / total) if total else 100
+                if pct >= last_pct[0] + 10 or sent == total:
+                    last_pct[0] = pct
+                    print(f"OBS {q}p: {pct}%", flush=True)
+
+            try:
+                uploaded = client.upload_file(
+                    stream,
+                    file_size=size,
+                    file_name=f"Obsessiya_{q}.mp4",
+                    part_size_kb=512,
+                    progress_callback=progress,
+                )
+            finally:
+                stream.http.close()
+            thumb = io.BytesIO(poster)
+            thumb.name = "poster.jpg"
+            client.send_file(
+                target,
+                uploaded,
+                caption=f"2 Obsessiya | {q}p | 1",
+                thumb=thumb,
+                mime_type="video/mp4",
+                supports_streaming=True,
+                attributes=[
+                    DocumentAttributeVideo(
+                        duration=6518, w=w, h=h, supports_streaming=True
+                    )
+                ],
+            )
+            for _ in range(30):
+                db.invalidate("2")
+                if db.media("2", 1, q):
+                    print(f"OBS {q}p: SAVED", flush=True)
+                    break
+                time.sleep(1.5)
+    except Exception as exc:  # noqa: BLE001 - temporary uploader must never stop worker
+        print("OBS ERR:", type(exc).__name__, exc, flush=True)
 
 
 def run_accounts(queue, api):
