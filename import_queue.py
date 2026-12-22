@@ -243,17 +243,13 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s, expires=now()+interval '3 minutes'
                    WHERE id=1 AND enabled AND wait_until<=now()
-                   AND (lease=%s OR expires<=now()) RETURNING id,recheck_slot,
-                   wait_until+interval '90 seconds'>now() AS first_try""",
+                   AND (lease=%s OR expires<=now()) RETURNING id,recheck_slot""",
                 (self.owner, self.owner),
             )
             control = cur.fetchone()
             if not control:
                 return None
             self.probing = control["recheck_slot"] == self.slot
-            if control["first_try"] and control["recheck_slot"] and not self.probing:
-                self.idle = 3
-                return None
             scope = (not self.codes, self.codes)
             # A partly collected series keeps its slot even during a local retry.
             # The other account remains free to work under the shared source limit.
