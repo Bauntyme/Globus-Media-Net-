@@ -2,7 +2,7 @@
 
 Completely isolated from @Zakirovs_ai (accounts 1 & 2): uses its own Telegram
 session (gm_import_tertiary), its own control/queue tables (gm_direct_*), its
-own film source host (kinolar.tv), and code range >= 20001.
+own film source host (kinolar.tv), and separate 5-digit+ code range (>= 50001).
 """
 
 import asyncio
@@ -221,7 +221,7 @@ def verify_poster(http, url):
 
 
 def allocate_film(db, item):
-    """Create a non-colliding catalog entry (>= 20001) without touching uzmovi.net rows."""
+    """Create a non-colliding catalog entry (>= 50001) without touching uzmovi.net rows."""
     with db.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(20261223)")
         cur.execute("SELECT code FROM gm_films WHERE source=%s LIMIT 1", (item["source_url"],))
@@ -229,11 +229,18 @@ def allocate_film(db, item):
         if existing:
             return existing["code"]
         cur.execute(
-            "SELECT GREATEST(20000, COALESCE(MAX(code::bigint), 0)) + 1 AS next_code FROM gm_films"
+            """SELECT GREATEST(50000, COALESCE(MAX(code::bigint), 0)) + 1 AS next_code
+            FROM gm_films WHERE code::bigint BETWEEN 50000 AND 999999"""
         )
-        code = str(cur.fetchone()["next_code"])
+        candidate = int(cur.fetchone()["next_code"])
+        while True:
+            cur.execute("SELECT 1 FROM gm_films WHERE code=%s", (str(candidate),))
+            if not cur.fetchone():
+                break
+            candidate += 1
+        code = str(candidate)
         info = item["info"] or {}
-        search = normalize(item["title"] + " " + " ".join(info.get("genres", [])))
+        search = normalize(item["title"])
         cur.execute(
             """INSERT INTO gm_films(code, title, search, poster, banner, source, holiday, info, episodes)
             VALUES (%s, %s, %s, %s, '', %s, false, %s, '{}')""",
@@ -619,10 +626,12 @@ def process_job(client, target, db, queue, job):
                     supports_streaming=True,
                 )
             ]
+            # Use "-" so bot.py skips title-vs-search mismatch and preserves full
+            # catalog metadata (and avoids the 150-char caption title limit).
             client.send_file(
                 target,
                 uploaded,
-                caption=f"{code} {job['title']} | {q}p | 1",
+                caption=f"{code} - | {q}p | 1",
                 thumb=thumb,
                 mime_type="video/mp4",
                 supports_streaming=True,
