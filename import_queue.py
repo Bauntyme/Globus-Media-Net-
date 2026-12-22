@@ -423,6 +423,7 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_control SET
               notice_kind=%s,notice_due=now(),
+              notice_message=CASE WHEN wait_until<=now() OR notice_kind='' THEN NULL ELSE notice_message END,
               wait_until=CASE WHEN %s='source' AND notice_kind IN ('silent','estimate')
                 THEN now()+%s*interval '1 second' ELSE greatest(wait_until,now()+%s*interval '1 second') END,
               reason=%s WHERE id=1 AND (lease=%s OR NOT enabled) AND
@@ -482,12 +483,14 @@ class ImportQueue:
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes',
               wait_until=greatest(wait_until,now()+%s*interval '1 second'),
               notice_kind=coalesce(nullif(%s,''),notice_kind),
+              notice_message=CASE WHEN %s<>'' AND (wait_until<=now() OR notice_kind='') THEN NULL ELSE notice_message END,
               notice_due=CASE WHEN %s<>'' THEN now() ELSE notice_due END,
               enabled=enabled AND NOT %s,reason=CASE WHEN wait_until>now() THEN reason ELSE %s END WHERE id=1 AND lease=%s
               AND EXISTS (SELECT FROM gm_import_queue WHERE code=%s AND state='running'
                           AND runner=%s AND slot=%s) RETURNING id""",
                 (
                     wait,
+                    notice,
                     notice,
                     notice,
                     stop,

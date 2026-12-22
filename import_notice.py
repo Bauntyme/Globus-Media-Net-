@@ -92,9 +92,22 @@ def import_state(db, api):
                 tick = max(1, int(json.load(error)["parameters"]["retry_after"]))
             except (ValueError, KeyError, TypeError):
                 tick = 60
-        elif error.code in (400, 403):
-            # Respect a deleted message or a blocked bot. Do not send replacements.
+        elif error.code == 403:
             message = 0
+        elif error.code == 400:
+            body = (
+                error.read().decode("utf-8", "ignore").lower()
+                if getattr(error, "fp", None) is not None
+                else ""
+            )
+            if "not modified" not in body:
+                if message and not done:
+                    try:
+                        message = api("sendMessage", **payload)["message_id"]
+                    except HTTPError as send_err:
+                        message = 0 if send_err.code == 403 else None
+                else:
+                    message = None
         else:
             tick = 30
     except Exception as exc:  # noqa: BLE001 - an alert must never stop the importer
