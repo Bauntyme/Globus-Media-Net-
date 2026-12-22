@@ -77,8 +77,11 @@ class Telegram:
         if rows and self.animated:
 
             def decorate(btn):
-                icon, label = btn["text"].split(" ", 1)
-                return dict(btn, text=label, icon_custom_emoji_id=ICONS[icon])
+                if " " in btn["text"]:
+                    icon, label = btn["text"].split(" ", 1)
+                    if icon in ICONS:
+                        return dict(btn, text=label, icon_custom_emoji_id=ICONS[icon])
+                return btn
 
             styled = [[decorate(btn) for btn in row] for row in rows]
             rich = dict(data, reply_markup={"inline_keyboard": styled})

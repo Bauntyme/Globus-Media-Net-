@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS gm_upload_questions (
   PRIMARY KEY(chat_id,prompt_id), UNIQUE(chat_id,video_id)
 );
 CREATE INDEX IF NOT EXISTS gm_upload_expiry ON gm_upload_questions(expires);
+CREATE TABLE IF NOT EXISTS gm_watched (
+  chat_id bigint NOT NULL,
+  code text NOT NULL REFERENCES gm_films(code) ON DELETE CASCADE,
+  episodes integer[] NOT NULL DEFAULT '{}',
+  updated timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(chat_id, code)
+);
 """
 GENRE_NAMES = {"india": "Hind kinolari", "horror": "Qo‘rqinchli", "comedy": "Komediya"}
 
@@ -448,3 +455,23 @@ class Store:
             count(nullif(episodes,'{}')) AS series, (select count(distinct code) from gm_videos where kind='video' and btrim(file_id)<>'') AS ready,
             (select count(*) from gm_videos where kind='video' and btrim(file_id)<>'') AS files
             FROM gm_films""")[0]
+
+    def watched(self, chat_id, code):
+        rows = self.read(
+            "SELECT episodes FROM gm_watched WHERE chat_id=%s AND code=%s",
+            (int(chat_id), str(code)),
+        )
+        return set(rows[0]["episodes"]) if rows else set()
+
+    def mark_watched(self, chat_id, code, episode):
+        with self.cursor() as cur:
+            cur.execute(
+                """INSERT INTO gm_watched(chat_id,code,episodes) VALUES(%s,%s,%s)
+                   ON CONFLICT (chat_id,code) DO UPDATE SET
+                     episodes=array(SELECT DISTINCT unnest(gm_watched.episodes || EXCLUDED.episodes) ORDER BY 1),
+                     updated=now()
+                   RETURNING episodes""",
+                (int(chat_id), str(code), [int(episode)]),
+            )
+            row = cur.fetchone()
+            return set(row["episodes"]) if row else {int(episode)}

@@ -18,6 +18,7 @@ from video_intake import (
     quality_name,
 )
 
+PAGE = 50
 HOME = [button("🏠", "Bosh menyu", "home")]
 HELP_UPLOAD = """📥 Videoni shu chatga yuboring yoki izohi bilan forward qiling.
 
@@ -118,54 +119,47 @@ def available_parts(film):
     return sorted({ep for ep, _ in film["versions"]})
 
 
-def episode_rows(film, current, quality, offset=None):
-    numbers = available_parts(film)
-    if len(numbers) < 2 or current not in numbers:
+def user_watched(db, chat, code, *, mark=None):
+    fn = getattr(db, "mark_watched" if mark is not None else "watched", None)
+    res = (
+        fn(chat, code, mark)
+        if mark is not None and callable(fn)
+        else (fn(chat, code) if callable(fn) else None)
+    )
+    return set(res) if isinstance(res, (set, list, tuple, frozenset)) else set()
+
+
+def _episode_button(label, action, *, active=False, seen=False):
+    if active:
+        return button("✅", label, action, "success")
+    if seen:
+        return {"text": f"🔴 {label}", "callback_data": action, "style": "danger"}
+    if "-" not in label:
+        return {"text": label, "callback_data": action, "style": "primary"}
+    return button("📺", label, action, "primary")
+
+
+def _range_tabs(numbers, page_idx, make_callback):
+    if len(numbers) <= PAGE:
         return []
-    code = film["code"]
-    offset = offset if offset is not None else numbers.index(current) // 12 * 12
-    subset = numbers[offset : offset + 12]
-    buttons = []
-    for ep in subset:
-        q = choose_quality(film, ep, quality)
-        active = ep == current
-        buttons.append(
-            button(
-                "✅" if active else "📺",
-                f"{ep}-qism",
-                f"send:{code}:{ep}:{q}",
-                "success" if active else "primary",
-            )
+    tabs = []
+    total_pages = (len(numbers) + PAGE - 1) // PAGE
+    for p in range(total_pages):
+        chunk = numbers[p * PAGE : (p + 1) * PAGE]
+        label = str(chunk[0]) if len(chunk) == 1 else f"{chunk[0]}–{chunk[-1]}"
+        active = p == page_idx
+        tabs.append(
+            {
+                "text": f"• {label}" if active else label,
+                "callback_data": make_callback(p * PAGE),
+                "style": "success" if active else "primary",
+            }
         )
-    rows = [buttons[j : j + 3] for j in range(0, len(buttons), 3)]
-    nav = []
-    for marker, label, target in (
-        ("👈", "Oldingi", offset - 12),
-        ("👉", "Keyingi", offset + 12),
-    ):
-        if 0 <= target < len(numbers):
-            nav.append(
-                button(
-                    marker, label, f"more:{code}:{current}:{max(0, quality)}:{target}"
-                )
-            )
-    if nav:
-        rows.append(nav)
-    return rows
+    return [tabs[j : j + 4] for j in range(0, len(tabs), 4)]
 
 
-def deliver(db, api, chat, film, part, quality):
+def quality_rows(film, part, quality):
     code = film["code"]
-    if [part, quality] not in film["versions"]:
-        return False
-    item = film.get("_media", {}).get((part, quality)) or db.media(code, part, quality)
-    if not item or item["kind"] != "video" or not item["file_id"]:
-        return False
-    title = "🎬 " + film["title"][:200]
-    if film["episodes"] or part != 1 or len(parts(film)) > 1:
-        title += f" · {part}-qism"
-    caption = title + "\n🎟 Kod: " + ("3 · 6012" if code == "6012" else code)
-    rows = episode_rows(film, part, quality)
     options = [
         button(
             "📺",
@@ -176,9 +170,69 @@ def deliver(db, api, chat, film, part, quality):
         for ep, q in film["versions"]
         if ep == part
     ]
-    if len(options) > 1:
-        rows.extend(options[j : j + 3] for j in range(0, len(options), 3))
+    if len(options) <= 1:
+        return []
+    return [options[j : j + 3] for j in range(0, len(options), 3)]
+
+
+def episode_rows(film, current, quality, offset=None, *, watched=()):
+    numbers = available_parts(film)
+    if len(numbers) < 2 or current not in numbers:
+        return []
+    code = film["code"]
+    seen = set(watched or ())
+    page_idx = (
+        min(max(0, offset // PAGE), (len(numbers) - 1) // PAGE)
+        if offset is not None
+        else numbers.index(current) // PAGE
+    )
+    start = page_idx * PAGE
+    subset = numbers[start : start + PAGE]
+    compact = len(numbers) > 12
+    cols = 5 if compact else 3
+    buttons = [
+        _episode_button(
+            str(ep) if compact else f"{ep}-qism",
+            f"send:{code}:{ep}:{choose_quality(film, ep, quality)}",
+            active=(ep == current),
+            seen=(ep in seen),
+        )
+        for ep in subset
+    ]
+    rows = [buttons[j : j + cols] for j in range(0, len(buttons), cols)]
+    return rows + _range_tabs(
+        numbers,
+        page_idx,
+        lambda target: f"more:{code}:{current}:{max(0, quality)}:{target}",
+    )
+
+
+def deliver(db, api, chat, film, part, quality, *, origin_msg_id=None):
+    code = film["code"]
+    if [part, quality] not in film["versions"]:
+        return False
+    item = film.get("_media", {}).get((part, quality)) or db.media(code, part, quality)
+    if not item or item["kind"] != "video" or not item["file_id"]:
+        return False
+    watched = user_watched(db, chat, code, mark=part)
+    title = "🎬 " + film["title"][:200]
+    if film["episodes"] or part != 1 or len(parts(film)) > 1:
+        title += f" · {part}-qism"
+    caption = title + "\n🎟 Kod: " + ("3 · 6012" if code == "6012" else code)
+    rows = episode_rows(film, part, quality, watched=watched)
+    rows.extend(quality_rows(film, part, quality))
     rows.append(HOME)
+    if origin_msg_id:
+        try:
+            api(
+                "editMessageReplyMarkup",
+                chat_id=chat,
+                message_id=origin_msg_id,
+                reply_markup={"inline_keyboard": rows},
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
     try:
         api(
             "sendVideo",
@@ -208,7 +262,17 @@ def dispatch(db, update, admin, api):
             raise
     chat = cb.get("message", {}).get("chat", {})
     if chat.get("type") == "private" and chat["id"] == cb["from"]["id"]:
-        handle(db, {"chat": chat, "from": cb["from"]}, admin, api, cb.get("data", ""))
+        handle(
+            db,
+            {
+                "chat": chat,
+                "from": cb["from"],
+                "callback_message_id": cb["message"].get("message_id"),
+            },
+            admin,
+            api,
+            cb.get("data", ""),
+        )
 
 
 def manual_caption(msg):
@@ -286,6 +350,8 @@ def handle(db, msg, admin, api, action=""):
     text = msg.get("text", "").strip()
     cmd = text.partition(" ")[0].split("@")[0]
 
+    cb_msg_id = msg.get("callback_message_id")
+
     def say(body, rows=None):
         api(
             "sendMessage",
@@ -293,6 +359,26 @@ def handle(db, msg, admin, api, action=""):
             text=body,
             reply_markup={"inline_keyboard": rows or [HOME]},
         )
+
+    def replace_markup(rows, fallback_text=None):
+        if cb_msg_id:
+            try:
+                api(
+                    "editMessageReplyMarkup",
+                    chat_id=chat,
+                    message_id=cb_msg_id,
+                    reply_markup={"inline_keyboard": rows},
+                )
+                return True
+            except urllib.error.HTTPError as exc:
+                if exc.code == 400:
+                    if "not modified" in exc.read().decode("utf-8", "ignore").lower():
+                        return True
+                else:
+                    raise
+        if fallback_text is not None:
+            say(fallback_text, rows)
+        return False
 
     def upload_result(body):
         say(body, [panel_button(owner), HOME])
@@ -572,10 +658,13 @@ def handle(db, msg, admin, api, action=""):
             or offset >= len(available_parts(film))
         ):
             return say("Sahifa topilmadi.")
-        return say(
-            f"🎬 {film['title']} · Qismni tanlang.",
-            episode_rows(film, part, pref, offset) + [HOME],
+        watched = user_watched(db, chat, film["code"])
+        rows = (
+            episode_rows(film, part, pref, offset, watched=watched)
+            + quality_rows(film, part, pref)
+            + [HOME]
         )
+        return replace_markup(rows, f"🎬 {film['title']} · Qismni tanlang.")
     match = re.fullmatch(
         r"(play|parts|pick|send):([0-9]{1,12})(?::([0-9]{1,5}))?(?::(link|[0-9]{1,4}))?",
         action,
@@ -612,6 +701,7 @@ def handle(db, msg, admin, api, action=""):
                 choose_quality(film, requested)
                 if match[4] == "link"
                 else int(match[4]),
+                origin_msg_id=cb_msg_id,
             ):
                 return say("Bu tanlov mavjud emas.")
             return
@@ -622,19 +712,30 @@ def handle(db, msg, admin, api, action=""):
                 return say("Qism topilmadi.")
         elif len(episodes) > 1 and match and match[1] == "parts":
             i = int(match[3]) if match and match[1] == "parts" and match[3] else 0
+            page_idx = min(max(0, i // PAGE), (len(episodes) - 1) // PAGE)
+            subset = episodes[page_idx * PAGE : (page_idx + 1) * PAGE]
+            compact = len(episodes) > 12
+            cols = 5 if compact else 3
+            watched = user_watched(db, chat, code)
             btns = [
-                button("📺", f"{p}-qism", f"pick:{code}:{p}")
-                for p in episodes[i : i + 12]
+                _episode_button(
+                    str(p) if compact else f"{p}-qism",
+                    f"pick:{code}:{p}",
+                    seen=(p in watched),
+                )
+                for p in subset
             ]
-            rows = [btns[j : j + 3] for j in range(0, len(btns), 3)]
-            nav = []
-            if i >= 12:
-                nav.append(button("👈", "Oldingi", f"parts:{code}:{i - 12}"))
-            if len(episodes) > i + 12:
-                nav.append(button("👉", "Keyingi", f"parts:{code}:{i + 12}"))
-            return say(
+            rows = [btns[j : j + cols] for j in range(0, len(btns), cols)]
+            rows.extend(
+                _range_tabs(
+                    episodes,
+                    page_idx,
+                    lambda target: f"parts:{code}:{target}",
+                )
+            )
+            return replace_markup(
+                rows + app_button(code) + [HOME],
                 heading + "\nQismni tanlang.",
-                rows + ([nav] if nav else []) + app_button(code) + [HOME],
             )
         qs = [q for ep, q in film["versions"] if ep == part]
         if len(qs) <= 1 or not (match and match[1] == "pick"):
