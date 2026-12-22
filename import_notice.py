@@ -51,14 +51,23 @@ def notice_text(row):
     )
 
 
-def import_state(db, api):
+def import_state(db, api, slot=None):
     """Check the DB clock only. Reserve delivery before doing network I/O."""
     owner = db.staff.owner
+    if slot not in (None, 1, 2):
+        raise ValueError("Hisob raqami")
+    table = "gm_import_timing" if slot else "gm_import_control"
+    enabled = (
+        "(SELECT enabled FROM gm_import_control WHERE id=1) AS enabled"
+        if slot
+        else "enabled"
+    )
+    key = int(slot or 1)
     with db.cursor() as cur:
-        cur.execute("""SELECT enabled, notice_kind, notice_owner, notice_message, wait_until,
+        cur.execute(f"""SELECT {enabled}, notice_kind, notice_owner, notice_message, wait_until,
             greatest(0,ceil(extract(epoch FROM wait_until-now())))::bigint AS delay,
             greatest(0,ceil(extract(epoch FROM notice_due-now())))::bigint AS due
-            FROM gm_import_control WHERE id=1""")
+            FROM {table} WHERE id={key}""")
         row = cur.fetchone()
         if not row["notice_kind"]:
             return row
@@ -69,8 +78,8 @@ def import_state(db, api):
             )
             return row
         cur.execute(
-            """UPDATE gm_import_control SET notice_due=now()+interval '60 seconds'
-            WHERE id=1 AND notice_due<=now() AND notice_kind=%s AND wait_until=%s
+            f"""UPDATE {table} SET notice_due=now()+interval '60 seconds'
+            WHERE id={key} AND notice_due<=now() AND notice_kind=%s AND wait_until=%s
             RETURNING notice_due""",
             (row["notice_kind"], row["wait_until"]),
         )
@@ -87,15 +96,15 @@ def import_state(db, api):
         # Already notified once for this restriction; stay silent until it expires.
         with db.cursor() as cur:
             cur.execute(
-                """UPDATE gm_import_control SET notice_due=now()+%s*interval '1 second'
-                WHERE id=1 AND notice_due=%s AND wait_until=%s""",
+                f"""UPDATE {table} SET notice_due=least(wait_until,now()+%s*interval '1 second')
+                WHERE id={key} AND notice_due=%s AND wait_until=%s""",
                 (tick, reservation["notice_due"], row["wait_until"]),
             )
         row["tick"] = tick
         return row
     payload = {
         "chat_id": owner,
-        "text": notice_text(row),
+        "text": (f"{slot}-hisob · " if slot else "") + notice_text(row),
         "reply_markup": {
             "inline_keyboard": [[button("🔎", "Import holati", "import:status")]]
         },
@@ -124,11 +133,11 @@ def import_state(db, api):
 
     with db.cursor() as cur:
         cur.execute(
-            """UPDATE gm_import_control SET
+            f"""UPDATE {table} SET
             reason=CASE WHEN wait_until<=now() AND notice_kind IN ('source','telegram','silent','estimate') THEN '' ELSE reason END,
             notice_kind=%s,notice_owner=%s,
-            notice_message=%s,notice_due=now()+%s*interval '1 second'
-            WHERE id=1 AND notice_due=%s AND wait_until=%s""",
+            notice_message=%s,notice_due=least(wait_until,now()+%s*interval '1 second')
+            WHERE id={key} AND notice_due=%s AND wait_until=%s""",
             (
                 "" if done else row["notice_kind"],
                 None if done else owner,

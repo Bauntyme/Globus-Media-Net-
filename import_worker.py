@@ -1,4 +1,4 @@
-"""Import distinct codes using paired accounts and one shared source limit."""
+"""Import distinct codes using paired accounts with independent timers."""
 
 import asyncio
 import os
@@ -623,7 +623,7 @@ class Importer:
                     self.fetch(video, option, film, episode, q, have)
 
 
-WATCH = ("source", "silent", "estimate")
+WATCH = ("source", "silent", "estimate", "telegram")
 
 
 def record_limit(queue, exc):
@@ -651,10 +651,11 @@ def observe(importer):
 def monitor(importer, stopping, api, status):
     while status and status["notice_kind"] in WATCH and not stopping.is_set():
         try:
-            observe(importer)
+            if status["notice_kind"] != "telegram":
+                observe(importer)
         except (OSError, errors.RPCError):
             pass
-        state = import_state(importer.db, api)
+        state = import_state(importer.db, api, importer.queue.slot)
         if (
             not state["enabled"]
             or not state["delay"]
@@ -682,8 +683,8 @@ def loop(importer, stopping=None, api=None):
             status = queue.watch_state()
             if status and status["notice_kind"] in WATCH and stopping and api:
                 monitor(importer, stopping, api, status)
-                if not stopping.is_set() and status["delay"] > 0:
-                    state = import_state(importer.db, api)
+                if not stopping.is_set():
+                    state = import_state(importer.db, api, importer.queue.slot)
                     if state["enabled"] and not state["delay"]:
                         continue
             return
@@ -783,7 +784,9 @@ def run_account(queue, account, login, me, stopping, api=None, ready=None):
         ):
             raise RuntimeError("Telegram manbasi yoki botni tekshiring.")
         importer = Importer(client, source, target, queue.db, queue)
-        observe(importer)
+        status = queue.watch_state()
+        if status and status["notice_kind"] != "telegram":
+            observe(importer)
         if ready:
             ready.wait(timeout=60)
         loop(importer, stopping, api)

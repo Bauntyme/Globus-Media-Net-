@@ -68,6 +68,24 @@ UPDATE gm_import_control c SET
     wait_until=greatest(now(),wait_until-CASE WHEN notice_kind='estimate' THEN interval '3010 seconds' ELSE interval '3240 seconds' END),
     notice_due=now(), reason='Manba javobi qayta tekshiriladi'
 WHERE id=1 AND notice_kind IN ('estimate','silent') AND recheck_since IS NULL AND wait_until>now();
+CREATE TABLE IF NOT EXISTS gm_import_timing (
+    id smallint PRIMARY KEY CHECK(id IN (1,2)),
+    next_button timestamptz NOT NULL DEFAULT now(), next_request timestamptz NOT NULL DEFAULT now(),
+    wait_until timestamptz NOT NULL DEFAULT now(),reason text NOT NULL DEFAULT '',
+    notice_kind text NOT NULL DEFAULT '',notice_owner bigint,notice_message bigint,
+    notice_due timestamptz NOT NULL DEFAULT now(),recheck_slot smallint,recheck_since timestamptz
+);
+INSERT INTO gm_import_timing(id) VALUES (1),(2) ON CONFLICT DO NOTHING;
+-- Preserve a previously observed account-specific warning across upgrades.
+WITH moved AS (
+ UPDATE gm_import_timing t SET wait_until=c.wait_until,reason=c.reason,notice_kind=c.notice_kind,
+ notice_owner=c.notice_owner,notice_message=c.notice_message,notice_due=c.notice_due,
+ recheck_slot=c.recheck_slot,recheck_since=c.recheck_since FROM gm_import_control c
+ WHERE c.id=1 AND c.recheck_slot=t.id AND c.notice_kind IN ('estimate','silent')
+ AND c.wait_until>now() AND t.wait_until<=now() RETURNING t.id
+)
+UPDATE gm_import_control SET wait_until=now(),reason='',notice_kind='',notice_owner=NULL,
+ notice_message=NULL,notice_due=now(),recheck_slot=NULL WHERE id=1 AND recheck_slot IN (SELECT id FROM moved);
 CREATE INDEX IF NOT EXISTS gm_import_retry ON gm_import_queue(retry_at) WHERE retry_at IS NOT NULL;
 -- Recover unanswered codes from releases that did not schedule retries.
 UPDATE gm_import_queue SET retry_at=updated+interval '1 hour'
@@ -214,6 +232,8 @@ class ImportQueue:
                 COVERAGE
                 + """SELECT enabled, reason, request_gap, source_checks,notice_kind,recheck_slot,
                     greatest(0,ceil(extract(epoch from wait_until-now())))::int AS delay,
+                    (SELECT json_object_agg(id,greatest(0,ceil(extract(epoch from wait_until-now())))::int)
+                    FROM gm_import_timing) AS slot_waits,
                     (SELECT count(*) FROM gm_import_queue WHERE state='pending') AS pending,
                     (SELECT count(*) FROM coverage WHERE state='done' AND NOT empty AND cardinality(missing)=0) AS done,
                     (SELECT count(*) FROM coverage WHERE empty) AS empty,
@@ -243,13 +263,17 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_control SET lease=%s, expires=now()+interval '3 minutes'
                    WHERE id=1 AND enabled AND wait_until<=now()
-                   AND (lease=%s OR expires<=now()) RETURNING id,recheck_slot""",
-                (self.owner, self.owner),
+                   AND (lease=%s OR expires<=now()) RETURNING id,
+                   (SELECT recheck_slot FROM gm_import_timing WHERE id=%s) AS probe,
+                   (SELECT wait_until>now() OR notice_kind<>'' FROM gm_import_timing WHERE id=%s) AS waiting""",
+                (self.owner, self.owner, self.slot, self.slot),
             )
             control = cur.fetchone()
             if not control:
                 return None
-            self.probing = control["recheck_slot"] == self.slot
+            if control["waiting"]:
+                return None
+            self.probing = control["probe"] == self.slot
             scope = (not self.codes, self.codes)
             # A partly collected series keeps its slot even during a local retry.
             # The other account remains free to work under the shared source limit.
@@ -373,22 +397,24 @@ class ImportQueue:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes'
               WHERE id=1 AND lease=%s AND enabled AND wait_until<=now()
+              AND NOT EXISTS(SELECT FROM gm_import_timing WHERE id=%s AND wait_until>now())
               AND (%s::text IS NULL OR EXISTS(SELECT FROM gm_import_queue
                 WHERE code=%s AND state='running' AND runner=%s AND slot=%s)) RETURNING id""",
-                (self.owner, code, code, self.owner, self.slot),
+                (self.owner, self.slot, code, code, self.owner, self.slot),
             )
             if not cur.fetchone():
                 raise Paused
 
     def pace(self, manual=False, *, button=False):
-        """Reserve one source action, shared across workers, restarts and CLI."""
+        """Reserve the next action on this account only, including after restarts."""
         while True:
             with self.db.cursor() as cur:
                 cur.execute(
-                    """SELECT enabled, lease, wait_until>now() AS blocked,
-                    extract(epoch FROM (CASE WHEN %s THEN next_button ELSE next_request END)-now()) AS remaining
-                    FROM gm_import_control WHERE id=1 FOR UPDATE""",
-                    (button,),
+                    """SELECT c.enabled,c.lease,c.request_gap,
+                    greatest(t.wait_until,c.wait_until)>now() AS blocked,
+                    extract(epoch FROM (CASE WHEN %s THEN t.next_button ELSE t.next_request END)-clock_timestamp()) AS remaining
+                    FROM gm_import_timing t CROSS JOIN gm_import_control c WHERE c.id=1 AND t.id=%s FOR UPDATE OF t""",
+                    (button, self.slot),
                 )
                 row = cur.fetchone()
                 if row["blocked"] or (manual and row["enabled"]):
@@ -398,12 +424,11 @@ class ImportQueue:
                 remaining = float(row["remaining"])
                 if remaining <= 0:
                     cur.execute(
-                        """UPDATE gm_import_control
-                        SET next_request=CASE WHEN %s THEN next_request ELSE clock_timestamp()+request_gap*interval '1 second' END,
-                        next_button=CASE WHEN %s THEN clock_timestamp()+%s*interval '1 second' ELSE next_button END,
-                        expires=CASE WHEN lease='' THEN expires ELSE now()+interval '3 minutes' END
-                        WHERE id=1""",
-                        (button, button, BUTTON_GAP),
+                        """UPDATE gm_import_timing
+                        SET next_request=CASE WHEN %s THEN next_request ELSE clock_timestamp()+%s*interval '1 second' END,
+                        next_button=CASE WHEN %s THEN clock_timestamp()+%s*interval '1 second' ELSE next_button END
+                        WHERE id=%s""",
+                        (button, row["request_gap"], button, BUTTON_GAP, self.slot),
                     )
                     return
             time.sleep(min(remaining, 30))
@@ -412,9 +437,9 @@ class ImportQueue:
         with self.db.cursor() as cur:
             cur.execute(
                 """UPDATE gm_import_control SET expires=now()+interval '3 minutes'
-                WHERE id=1 AND lease=%s AND enabled
-                RETURNING notice_kind, greatest(0,ceil(extract(epoch FROM wait_until-now())))::int AS delay""",
-                (self.owner,),
+                FROM gm_import_timing t WHERE gm_import_control.id=1 AND lease=%s AND enabled AND t.id=%s
+                RETURNING t.notice_kind, greatest(0,ceil(extract(epoch FROM t.wait_until-now())))::int AS delay""",
+                (self.owner, self.slot),
             )
             return cur.fetchone()
 
@@ -432,9 +457,9 @@ class ImportQueue:
                 if not timestamp:
                     return
             cur.execute(
-                """UPDATE gm_import_control SET wait_until=least(wait_until,now()),
+                """UPDATE gm_import_timing SET wait_until=least(wait_until,now()),
                 recheck_slot=NULL,notice_due=now(),reason=''
-                WHERE id=1 AND enabled AND lease=%s AND recheck_slot=%s
+                WHERE EXISTS(SELECT FROM gm_import_control WHERE id=1 AND enabled AND lease=%s) AND recheck_slot=%s AND id=recheck_slot
                 AND notice_kind IN ('estimate','silent','') AND recheck_since<to_timestamp(%s)
                 AND (notice_kind<>'' OR wait_until<=now())""",
                 (self.owner, self.slot, timestamp),
@@ -459,13 +484,13 @@ class ImportQueue:
         }[kind]
         with self.db.cursor() as cur:
             cur.execute(
-                """UPDATE gm_import_control SET
+                """UPDATE gm_import_timing SET
               notice_kind=%s,notice_due=now(),
               recheck_slot=%s,recheck_since=now(),
               notice_message=CASE WHEN wait_until<=now() OR notice_kind='' THEN NULL ELSE notice_message END,
               wait_until=CASE WHEN %s='source' AND notice_kind IN ('silent','estimate')
                 THEN now()+%s*interval '1 second' ELSE greatest(wait_until,now()+%s*interval '1 second') END,
-              reason=%s WHERE id=1 AND (lease=%s OR NOT enabled) AND
+              reason=%s WHERE id=%s AND EXISTS(SELECT FROM gm_import_control WHERE id=1 AND (lease=%s OR NOT enabled)) AND
               (wait_until<=now() OR %s='telegram' OR
               (%s='source' AND notice_kind IN ('silent','estimate')) OR
               (%s='estimate' AND notice_kind='silent') OR
@@ -477,6 +502,7 @@ class ImportQueue:
                     seconds,
                     seconds,
                     reason,
+                    self.slot,
                     self.owner,
                     kind,
                     kind,
@@ -516,6 +542,9 @@ class ImportQueue:
             )
 
     def finish(self, code, state, reason="", wait=0, stop=False, notice=""):
+        if wait:
+            self.cooldown(wait, telegram=True)
+            wait, notice = 0, ""
         with self.db.cursor() as cur:
             if state == "done" and not self.playable(cur, code):
                 state, reason = "review", "Video yoki qism bazada tasdiqlanmadi"

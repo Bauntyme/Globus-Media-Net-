@@ -550,7 +550,7 @@ def handle(db, msg, admin, api, action=""):
         state = "Ishlashga ruxsat berilgan" if stats["enabled"] else "To‘xtagan"
         other = secondary(db, staff)
         note = (
-            "Har bir hisob alohida kod oladi. Kutish muddati ikkala hisob uchun umumiy."
+            "Har bir hisob alohida kod oladi. Cheklov faqat o‘sha hisobga tegishli."
             if other
             else f"Import admin hisobidan {SOURCE} ga kodlarni yuboradi. Faqat ruxsatli katalog uchun boshlang."
         )
@@ -558,6 +558,10 @@ def handle(db, msg, admin, api, action=""):
             state = "Sozlanmagan"
             note = "Admin Telegram’ini ulash uchun kompyuterda ImportSetup.cmd faylini oching. QR kodni admin telefonidan skanerlang. Parolni chatga yozmang."
         checks = stats.get("source_checks") or {}
+        timers = stats.get("slot_waits") or {}
+        for slot, seconds in timers.items():
+            if seconds:
+                note += f"\n⏳ {slot}-hisob · {seconds // 60} daqiqa {seconds % 60} soniya · tekshirildi {checks.get(slot, '—')}"
         waiting = (
             "Qayta tekshiruvgacha"
             if stats.get("notice_kind") in ("estimate", "silent")
