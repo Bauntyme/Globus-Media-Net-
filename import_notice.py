@@ -73,7 +73,17 @@ def import_state(db, api):
     message = row["notice_message"] if row["notice_owner"] == owner else None
     delay = row["delay"]
     done = not delay or row["notice_kind"] == "blocked"
-    tick = min(60, delay)
+    tick = delay if not done else 0
+    if message and not done:
+        # Already notified once for this restriction; stay silent until it expires.
+        with db.cursor() as cur:
+            cur.execute(
+                """UPDATE gm_import_control SET notice_due=now()+%s*interval '1 second'
+                WHERE id=1 AND notice_due=%s AND wait_until=%s""",
+                (tick, reservation["notice_due"], row["wait_until"]),
+            )
+        row["tick"] = tick
+        return row
     payload = {
         "chat_id": owner,
         "text": notice_text(row),
@@ -84,7 +94,9 @@ def import_state(db, api):
     try:
         if message:
             api("editMessageText", message_id=message, **payload)
-        elif message is None:
+        elif message is None and not done:
+            message = api("sendMessage", **payload)["message_id"]
+        elif message is None and row["notice_kind"] == "blocked":
             message = api("sendMessage", **payload)["message_id"]
     except HTTPError as error:
         if error.code == 429:
@@ -95,19 +107,8 @@ def import_state(db, api):
         elif error.code == 403:
             message = 0
         elif error.code == 400:
-            body = (
-                error.read().decode("utf-8", "ignore").lower()
-                if getattr(error, "fp", None) is not None
-                else ""
-            )
-            if "not modified" not in body:
-                if message and not done:
-                    try:
-                        message = api("sendMessage", **payload)["message_id"]
-                    except HTTPError as send_err:
-                        message = 0 if send_err.code == 403 else None
-                else:
-                    message = None
+            # Never send duplicate messages on 400; keep existing id if uneditable.
+            pass
         else:
             tick = 30
     except Exception as exc:  # noqa: BLE001 - an alert must never stop the importer
