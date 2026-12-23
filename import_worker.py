@@ -670,8 +670,7 @@ def monitor(importer, stopping, api, status):
             or state["notice_kind"] not in WATCH
         ):
             return
-        interval = 15 if state["notice_kind"] in ("estimate", "silent") else 60
-        if stopping.wait(min(state["delay"], interval)):
+        if stopping.wait(min(state["delay"], 60)):
             return
         status = importer.queue.watch_state()
 
@@ -725,7 +724,7 @@ def loop(importer, stopping=None, api=None):
             queue.finish(code, "review", "Manbada kino o‘chirilgan")
             continue
         except NoSourceReply:
-            queue.cooldown(60, silent=True)
+            queue.cooldown(55 * 60, silent=True)
             queue.finish(code, "pending", "Manba javob bermadi")
             importer.history = None
             continue

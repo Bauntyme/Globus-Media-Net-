@@ -60,14 +60,6 @@ ALTER TABLE gm_import_queue
     ADD COLUMN IF NOT EXISTS slot smallint;
 CREATE UNIQUE INDEX IF NOT EXISTS gm_import_one_job_per_slot
  ON gm_import_queue(runner,slot) WHERE state='running';
--- Convert only legacy guesses, preserving the original observation time.
-UPDATE gm_import_control c SET
-    recheck_since=wait_until-CASE WHEN notice_kind='estimate' THEN interval '3310 seconds' ELSE interval '3300 seconds' END,
-    recheck_slot=(SELECT slot FROM gm_import_queue WHERE state='pending' AND slot IS NOT NULL
-        AND reason IN ('Manba cheklovi','Manba javob bermadi') ORDER BY updated DESC LIMIT 1),
-    wait_until=greatest(now(),wait_until-CASE WHEN notice_kind='estimate' THEN interval '3010 seconds' ELSE interval '3240 seconds' END),
-    notice_due=now(), reason='Manba javobi qayta tekshiriladi'
-WHERE id=1 AND notice_kind IN ('estimate','silent') AND recheck_since IS NULL AND wait_until>now();
 CREATE TABLE IF NOT EXISTS gm_import_timing (
     id smallint PRIMARY KEY CHECK(id IN (1,2)),
     next_button timestamptz NOT NULL DEFAULT now(), next_request timestamptz NOT NULL DEFAULT now(),
@@ -449,8 +441,8 @@ class ImportQueue:
         )
         reason = {
             "telegram": "Telegram kutish vaqti",
-            "silent": "Javob kelmadi · limit tasdiqlanmadi",
-            "estimate": "Manba limit muddatini bermadi · qayta tekshiruv",
+            "silent": "Manba javob bermadi · taxminiy tanaffus",
+            "estimate": "Manba cheklovi · vaqt taxminiy",
             "source": "Manba cheklovi · kutish muddati tugagach davom etadi",
         }[kind]
         with self.db.cursor() as cur:

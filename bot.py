@@ -562,11 +562,7 @@ def handle(db, msg, admin, api, action=""):
         for slot, seconds in timers.items():
             if seconds:
                 note += f"\n⏳ {slot}-hisob · {seconds // 60} daqiqa {seconds % 60} soniya · tekshirildi {checks.get(slot, '—')}"
-        waiting = (
-            "Qayta tekshiruvgacha"
-            if stats.get("notice_kind") in ("estimate", "silent")
-            else "Kutish"
-        )
+        waiting = "Kutish"
         return say(
             f"📥 Import · {state}\n{SOURCE}\n1-hisob · {staff.admin or '—'}\n2-hisob · {other.admin if other else 'Ulanmagan'}\n"
             f"Navbatda — {stats['pending']}\nHisob → kod — {stats['active'] or '—'}\n"

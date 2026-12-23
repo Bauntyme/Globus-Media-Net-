@@ -42,7 +42,7 @@ class FilePreparing(RuntimeError):
     pass
 
 
-def warning_seconds(text, *, fallback=300):
+def warning_seconds(text, *, fallback=55 * 60):
     if not isinstance(text, str):
         return 0
     text = "".join(
@@ -80,7 +80,7 @@ def warning_seconds(text, *, fallback=300):
         re.IGNORECASE,
     ):
         return 0
-    return seconds + 10 if seconds else fallback
+    return (seconds or fallback) + 10 if seconds or fallback else 0
 
 
 def check_replies(messages, *, history=False):
